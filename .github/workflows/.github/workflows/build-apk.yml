@@ -1,0 +1,83 @@
+name: Compila APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Libera spazio su disco
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+
+      - name: Scarica Organic Maps
+        uses: actions/checkout@v4
+        with:
+          repository: organicmaps/organicmaps
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Modifiche moto
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+
+          c = "libs/routing_common/car_model_coefs.hpp"
+          # Meno autostrade e superstrade (cambia il peso, non il tempo stimato)
+          sub(c, "SpeedFactor{0.95 /* weight */, 0.93 /* eta */}", "SpeedFactor{0.55, 0.93}")
+          sub(c, "HighwayMotorwayLink, InOutCityFactor(0.75)", "HighwayMotorwayLink, InOutCityFactor(SpeedFactor{0.45, 0.75})")
+          sub(c, "HighwayTrunk, InOutCityFactor(0.90)", "HighwayTrunk, InOutCityFactor(SpeedFactor{0.65, 0.90})")
+          sub(c, "HighwayTrunkLink, InOutCityFactor(0.80)", "HighwayTrunkLink, InOutCityFactor(SpeedFactor{0.55, 0.80})")
+
+          # Evita sterrati e asfalto rovinato
+          m = "libs/routing_common/car_model.cpp"
+          sub(m, '"paved_bad"}, {0.6, 0.7}', '"paved_bad"}, {0.45, 0.7}')
+          sub(m, '"unpaved_good"}, {0.4, 0.7}', '"unpaved_good"}, {0.15, 0.7}')
+          sub(m, '"unpaved_bad"}, {0.2, 0.3}', '"unpaved_bad"}, {0.05, 0.3}')
+
+          # Schermo sempre acceso di default
+          sub("android/sdk/src/main/java/app/organicmaps/sdk/util/Config.java",
+              "getBool(KEY_MISC_KEEP_SCREEN_ON, false)", "getBool(KEY_MISC_KEEP_SCREEN_ON, true)")
+
+          # Nome, identificativo e icona propri
+          sub("android/build.gradle", "appId = 'app.organicmaps'", "appId = 'app.tornanti'")
+          for v in ("main", "debug"):
+              p = pathlib.Path(f"android/libs/branding/src/{v}/res/values/donottranslate.xml")
+              s, n = re.subn(r'(name="app_name"[^>]*>)[^<]*', r'\1Tornanti', p.read_text())
+              assert n == 1; p.write_text(s)
+          pathlib.Path("android/app/src/main/res/drawable/moto_icon.xml").write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#E8590C" android:pathData="M0,0h108v108h-108z"/>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="11" android:strokeLineCap="round"
+                android:pathData="M30,92C30,66 82,76 78,54C74,36 30,46 34,28C36,18 52,16 70,16"/>
+          </vector>
+          ''')
+          f = pathlib.Path("android/app/src/main/AndroidManifest.xml"); s = f.read_text()
+          s, n = re.subn(r'android:(icon|roundIcon)="@mipmap/[^"]+"', r'android:\1="@drawable/moto_icon"', s)
+          assert n; f.write_text(s)
+          print("Modifiche moto applicate")
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configura
+        run: ./configure.sh
+
+      - name: Compila (solo arm64)
+        working-directory: android
+        run: ./gradlew assembleFdroidDebug -Parm64
+
+      - name: Salva l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-moto
+          path: android/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
