@@ -298,6 +298,9 @@ jobs:
       - name: Installa ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
+      - name: Lascia la firma al passaggio successivo
+        run: echo "android.buildTypes.release.signingConfig = null" >> android/app/build.gradle
+
       - name: Compila release (solo arm64)
         working-directory: android
         run: ./gradlew assembleFdroidRelease -Parm64 -x :app:checkFdroidReleaseApkPermissions
