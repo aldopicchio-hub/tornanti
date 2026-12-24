@@ -1,3 +1,4 @@
+
 name: Compila APK
 
 on:
@@ -61,6 +62,76 @@ jobs:
           s, n = re.subn(r'android:(icon|roundIcon)="@mipmap/[^"]+"', r'android:\1="@drawable/moto_icon"', s)
           assert n; f.write_text(s)
           print("Modifiche moto applicate")
+          PY
+
+      - name: Raggiungi la traccia
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include "map/track.hpp"
+          extern "C" JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeNearestTrackPoint(
+              JNIEnv * env, jclass, jlong trackId, jdouble lat, jdouble lon)
+          {
+            auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+            if (track == nullptr)
+              return nullptr;
+            auto const me = mercator::FromLatLon(lat, lon);
+            double best = 1e12, along = 0, bestAlong = 0;
+            m2::PointD nearest;
+            for (auto const & line : track->GetData().m_geometry.m_lines)
+            {
+              for (size_t i = 0; i < line.size(); ++i)
+              {
+                auto const pt = line[i].GetPoint();
+                if (i > 0)
+                  along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
+                double const d = mercator::DistanceOnEarth(me, pt);
+                if (d < best)
+                {
+                  best = d;
+                  bestAlong = along;
+                  nearest = pt;
+                }
+              }
+            }
+            if (best >= 1e12)
+              return nullptr;
+            auto const ll = mercator::ToLatLon(nearest);
+            jdouble const values[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
+            jdoubleArray result = env->NewDoubleArray(4);
+            env->SetDoubleArrayRegion(result, 0, 4, values);
+            return result;
+          }
+          ''')
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java",
+              "public static native int nativeNavigateTrack(long trackId);",
+              "public static native int nativeNavigateTrack(long trackId);\n  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);")
+          sub("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java",
+              "    final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());",
+              '''    final long id = ((Track) mMapObject).getTrackId();
+              final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
+              if (me != null)
+              {
+                final double[] near = Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
+                if (near != null && near[2] > 150)
+                {
+                  android.widget.Toast.makeText(requireContext(),
+                      String.format("Raggiungi la traccia (salti %.1f km). All'arrivo tocca la traccia e avviala.", near[3] / 1000),
+                      android.widget.Toast.LENGTH_LONG).show();
+                  final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
+                  Framework.nativeDeactivatePopup();
+                  RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
+                  return;
+                }
+              }
+              final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
           PY
 
       - uses: actions/setup-java@v5
