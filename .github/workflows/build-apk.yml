@@ -1,4 +1,5 @@
 
+
 name: Compila APK
 
 on:
@@ -457,6 +458,104 @@ jobs:
           b.write_text(s)
           PY
 
+      - name: Ricalcolo manuale
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          r = "libs/map/routing_manager.cpp"
+          sub(r, "namespace\n{", "#include <atomic>\nstd::atomic<bool> g_autoReroute{true};\nstd::atomic<bool> g_rerouteNow{false};\n\nnamespace\n{")
+          sub(r, "if (state == SessionState::RouteNeedRebuild && !IsFollowingTrack())",
+              "bool const manual = g_rerouteNow.exchange(false);\n  if (!IsFollowingTrack() && (manual || (g_autoReroute && state == SessionState::RouteNeedRebuild)))")
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          extern std::atomic<bool> g_autoReroute;
+          extern std::atomic<bool> g_rerouteNow;
+          extern "C" JNIEXPORT void Java_app_organicmaps_sdk_Framework_nativeSetAutoReroute(JNIEnv *, jclass, jboolean on)
+          {
+            g_autoReroute = (on == JNI_TRUE);
+          }
+          extern "C" JNIEXPORT void Java_app_organicmaps_sdk_Framework_nativeRerouteNow(JNIEnv *, jclass)
+          {
+            g_rerouteNow = true;
+          }
+          ''')
+          f = sdk + "java/app/organicmaps/sdk/Framework.java"
+          sub(f, "public static native void nativeSetCurveLevel(int level);",
+              "public static native void nativeSetCurveLevel(int level);\n  public static native void nativeSetAutoReroute(boolean on);\n  public static native void nativeRerouteNow();")
+          base = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          (base / "Reroute.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.routing.RoutingController;
+
+          public final class Reroute
+          {
+            private static boolean isAuto(Context c)
+            {
+              return c.getSharedPreferences("moto", Context.MODE_PRIVATE).getBoolean("auto", true);
+            }
+
+            public static void apply(Context c) { Framework.nativeSetAutoReroute(isAuto(c)); }
+
+            public static void toggle(Activity a)
+            {
+              final boolean on = !isAuto(a);
+              a.getSharedPreferences("moto", Context.MODE_PRIVATE).edit().putBoolean("auto", on).apply();
+              apply(a);
+              say(a, on ? "Ricalcolo automatico ATTIVO" : "Ricalcolo MANUALE");
+            }
+
+            public static void now(Context c)
+            {
+              final RoutingController routing = RoutingController.get();
+              if (routing.isFollowingTrack())
+                say(c, "Stai seguendo una traccia: resta invariata. Per raggiungerla tocca di nuovo la traccia.");
+              else if (!routing.isNavigating())
+                say(c, "Avvia prima la navigazione");
+              else
+              {
+                Framework.nativeRerouteNow();
+                say(c, "Ricalcolo al prossimo segnale GPS");
+              }
+            }
+
+            private static void say(Context c, String text) { Toast.makeText(c, text, Toast.LENGTH_LONG).show(); }
+          }
+          ''')
+          sub(str(base / "MwmActivity.java"), "SpeedCams.start(this);", "SpeedCams.start(this);\n    Reroute.apply(this);")
+          b = str(base / "maplayer/MapButtonsController.java")
+          sub(b, '"Scarica/aggiorna autovelox"}', '"Scarica/aggiorna autovelox", "Ricalcola ora", "Ricalcolo automatico si/no"}')
+          sub(b, "if (i == 3)\n", "if (i == 4)\n            app.organicmaps.Reroute.now(activity);\n          else if (i == 5)\n            app.organicmaps.Reroute.toggle(activity);\n          else if (i == 3)\n")
+          x = pathlib.Path("android/app/src/main/res/layout/layout_nav_bottom.xml")
+          s = x.read_text()
+          i = s.rindex("<ImageButton", 0, s.index('@+id/settings"'))
+          s = s[:i] + '''<ImageButton
+                android:id="@+id/recalc"
+                android:layout_width="@dimen/nav_icon_size"
+                android:layout_height="@dimen/nav_icon_size"
+                android:layout_weight="0.2"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/recalc"
+                android:scaleType="center"
+                app:srcCompat="@android:drawable/ic_popup_sync"
+                app:tint="?iconTint" />
+
+              ''' + s[i:]
+          x.write_text(s)
+          pathlib.Path("android/app/src/main/res/values/recalc.xml").write_text(
+              '<resources><string name="recalc" translatable="false">Ricalcola</string></resources>\n')
+          sub(str(base / "widget/menu/NavMenu.java"), "mSettings.setOnClickListener(v -> onSettingsClicked());",
+              "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.recalc).setOnClickListener(v -> app.organicmaps.Reroute.now(mActivity));")
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -501,5 +600,3 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
-
-        
