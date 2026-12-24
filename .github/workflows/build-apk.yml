@@ -154,7 +154,7 @@ jobs:
               });''', 1)
           end = s.rstrip().rfind("}")
           s = s[:end] + '''
-            private void startLoop(android.content.Context context, int km)
+            private static void startLoop(android.content.Context context, int km)
             {
               final app.organicmaps.sdk.bookmarks.data.MapObject me =
                   app.organicmaps.MwmApplication.from(context).getLocationHelper().getMyPosition();
@@ -245,19 +245,12 @@ jobs:
           m = "android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java"
           sub(m, "final View myPosition = mFrame.findViewById(R.id.my_position);",
           '''final View myPosition = mFrame.findViewById(R.id.my_position);
-              addMotoButton();''')
+          ''')
           p = pathlib.Path(m); s = p.read_text(); end = s.rstrip().rfind("}")
           p.write_text(s[:end] + '''
-            private void addMotoButton()
+            public static void showMotoMenu(android.app.Activity activity)
             {
-              final android.app.Activity activity = requireActivity();
-              final android.view.View content = activity.findViewById(android.R.id.content);
-              if (content.findViewWithTag("moto") != null)
-                return;
-              final android.widget.Button button = new android.widget.Button(activity);
-              button.setTag("moto");
-              button.setText("MOTO");
-              button.setOnClickListener(v -> new android.app.AlertDialog.Builder(activity)
+              new android.app.AlertDialog.Builder(activity)
                   .setTitle("Menu moto")
                   .setItems(new String[] {"Giro ad anello", "Scelta curve", "Segui traccia GPX"}, (d, i) -> {
                     if (i == 0)
@@ -280,14 +273,18 @@ jobs:
                       android.widget.Toast.makeText(activity, "Tocca la traccia sulla mappa, poi il pulsante di navigazione. "
                           + "Se sei lontano ti porta prima alla traccia.", android.widget.Toast.LENGTH_LONG).show();
                   })
-                  .show());
-              final android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
-                  android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                  android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-              activity.addContentView(button, params);
+                  .show();
             }
           }
           ''')
+
+          m = "android/app/src/main/java/app/organicmaps/MwmActivity.java"
+          sub(m, "items.add(new MenuBottomSheetItem(R.string.settings,",
+              "items.add(new MenuBottomSheetItem(R.string.moto_menu, R.drawable.ic_settings, -1,\n"
+              "          () -> app.organicmaps.maplayer.MapButtonsController.showMotoMenu(this)));\n"
+              "      items.add(new MenuBottomSheetItem(R.string.settings,")
+          pathlib.Path("android/app/src/main/res/values/moto.xml").write_text(
+              '<resources><string name="moto_menu" translatable="false">Moto</string></resources>\n')
           PY
 
       - uses: actions/setup-java@v5
