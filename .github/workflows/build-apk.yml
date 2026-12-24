@@ -12,11 +12,11 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
 
       - name: Scarica Organic Maps
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: organicmaps/organicmaps
           submodules: recursive
-          fetch-depth: 1
+          fetch-depth: 200
 
       - name: Modifiche moto
         run: |
@@ -63,13 +63,13 @@ jobs:
           print("Modifiche moto applicate")
           PY
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Configura
-        run: ./configure.sh
+      - name: Installa ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
 
       - name: Compila (solo arm64)
         working-directory: android
