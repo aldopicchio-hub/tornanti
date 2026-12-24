@@ -582,6 +582,58 @@ jobs:
                           })''')
           PY
 
+      - name: Punti di interesse
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          base = "android/app/src/main/java/app/organicmaps/"
+          (pathlib.Path(base) / "Poi.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+
+          public final class Poi
+          {
+            public static void show(Activity a)
+            {
+              final String[] names = {"Benzinai", "Ristoranti", "Alloggi", "Parcheggi", "Officine auto", "Officine moto"};
+              final String[] queries = {"fuel ", "restaurant ", "hotel ", "parking ", "car repair ", "motorcycle repair "};
+              new AlertDialog.Builder(a)
+                  .setTitle("Cosa cerchi?")
+                  .setItems(names, (d, i) -> ((MwmActivity) a).showSearch(queries[i], "en", false))
+                  .show();
+            }
+          }
+          ''')
+          b = base + "maplayer/MapButtonsController.java"
+          sub(b, '"Ricalcolo automatico si/no"}', '"Ricalcolo automatico si/no", "Cerca benzina, cibo, alloggi..."}')
+          sub(b, "if (i == 4)\n", "if (i == 6)\n            app.organicmaps.Poi.show(activity);\n          else if (i == 4)\n")
+          x = pathlib.Path("android/app/src/main/res/layout/layout_nav_bottom.xml")
+          s = x.read_text()
+          i = s.rindex("<ImageButton", 0, s.index('@+id/settings"'))
+          s = s[:i] + '''<ImageButton
+                android:id="@+id/poi"
+                android:layout_width="@dimen/nav_icon_size"
+                android:layout_height="@dimen/nav_icon_size"
+                android:layout_weight="0.2"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/poi"
+                android:scaleType="center"
+                app:srcCompat="@android:drawable/ic_menu_search"
+                app:tint="?iconTint" />
+
+              ''' + s[i:]
+          x.write_text(s)
+          pathlib.Path("android/app/src/main/res/values/poi.xml").write_text(
+              '<resources><string name="poi" translatable="false">Cerca lungo il viaggio</string></resources>\n')
+          sub(base + "widget/menu/NavMenu.java", "mSettings.setOnClickListener(v -> onSettingsClicked());",
+              "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.poi).setOnClickListener(v -> app.organicmaps.Poi.show(mActivity));")
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -626,6 +678,3 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
-
-
- 
