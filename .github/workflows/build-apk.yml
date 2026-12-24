@@ -1,7 +1,4 @@
-
-
-
-    name: Compila APK
+name: Compila APK
 
 on:
   workflow_dispatch:
@@ -629,3 +626,6 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
+
+
+ 
