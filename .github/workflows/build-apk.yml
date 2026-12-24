@@ -189,6 +189,106 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Curve e menu moto
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          e = "libs/routing/edge_estimator.cpp"
+          # Livello curve scelto nell'app: 0 = normale, 1 = curve, 2 = molte curve
+          sub(e, "namespace routing\n{", "#include <atomic>\n#include <cmath>\nstd::atomic<int> g_curveLevel{0};\n\nnamespace routing\n{")
+          sub(e, "  return ApplyStrategy(purpose, result, distanceM);\n}\n\n// EdgeEstimator ---",
+          '''  uint32_t const n = road.GetPointsCount();
+            int const level = g_curveLevel.load();
+            if (level > 0 && purpose == Purpose::Weight && n > 1)
+            {
+              // Gradi di svolta per km sull'intera strada: piu' e' dritta, piu' pesa.
+              double turn = 0, prev = 0, meters = 0;
+              for (uint32_t i = 1; i < n; ++i)
+              {
+                auto const & a = road.GetPoint(i - 1);
+                auto const & b = road.GetPoint(i);
+                double const y = (b.m_lat - a.m_lat) * 111000.0;
+                double const x = (b.m_lon - a.m_lon) * 111000.0 * std::cos(a.m_lat * 0.01745329);
+                double const heading = std::atan2(y, x) * 57.29578;
+                if (i > 1)
+                  turn += std::fabs(std::remainder(heading - prev, 360.0));
+                prev = heading;
+                meters += std::hypot(x, y);
+              }
+              double const curvy = meters > 0 ? std::fmin(1.0, turn / (meters / 1000.0) / 150.0) : 0.0;
+              result *= 1.0 + 0.6 * level * (1.0 - curvy);
+            }
+
+            return ApplyStrategy(purpose, result, distanceM);
+          }
+
+          // EdgeEstimator ---''')
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include <atomic>
+          extern std::atomic<int> g_curveLevel;
+          extern "C" JNIEXPORT void Java_app_organicmaps_sdk_Framework_nativeSetCurveLevel(JNIEnv *, jclass, jint level)
+          {
+            g_curveLevel = level;
+          }
+          ''')
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java",
+              "public static native int nativeNavigateTrack(long trackId);",
+              "public static native int nativeNavigateTrack(long trackId);\n  public static native void nativeSetCurveLevel(int level);")
+
+          m = "android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java"
+          sub(m, "final View myPosition = mFrame.findViewById(R.id.my_position);",
+          '''final View myPosition = mFrame.findViewById(R.id.my_position);
+              addMotoButton();''')
+          p = pathlib.Path(m); s = p.read_text(); end = s.rstrip().rfind("}")
+          p.write_text(s[:end] + '''
+            private void addMotoButton()
+            {
+              final android.app.Activity activity = requireActivity();
+              final android.view.View content = activity.findViewById(android.R.id.content);
+              if (content.findViewWithTag("moto") != null)
+                return;
+              final android.widget.Button button = new android.widget.Button(activity);
+              button.setTag("moto");
+              button.setText("MOTO");
+              button.setOnClickListener(v -> new android.app.AlertDialog.Builder(activity)
+                  .setTitle("Menu moto")
+                  .setItems(new String[] {"Giro ad anello", "Scelta curve", "Segui traccia GPX"}, (d, i) -> {
+                    if (i == 0)
+                    {
+                      final int[] km = {50, 100, 150, 200};
+                      new android.app.AlertDialog.Builder(activity)
+                          .setTitle("Lunghezza indicativa")
+                          .setItems(new String[] {"50 km", "100 km", "150 km", "200 km"}, (e, k) -> startLoop(activity, km[k]))
+                          .show();
+                    }
+                    else if (i == 1)
+                    {
+                      new android.app.AlertDialog.Builder(activity)
+                          .setTitle("Curve (ricalcola il percorso dopo la scelta)")
+                          .setItems(new String[] {"Normale", "Curve", "Molte curve"},
+                              (e, level) -> app.organicmaps.sdk.Framework.nativeSetCurveLevel(level))
+                          .show();
+                    }
+                    else
+                      android.widget.Toast.makeText(activity, "Tocca la traccia sulla mappa, poi il pulsante di navigazione. "
+                          + "Se sei lontano ti porta prima alla traccia.", android.widget.Toast.LENGTH_LONG).show();
+                  })
+                  .show());
+              final android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
+                  android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                  android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+              activity.addContentView(button, params);
+            }
+          }
+          ''')
+          PY
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
