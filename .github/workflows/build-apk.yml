@@ -1,6 +1,7 @@
 
 
-name: Compila APK
+
+         name: Compila APK
 
 on:
   workflow_dispatch:
@@ -554,6 +555,34 @@ jobs:
               '<resources><string name="recalc" translatable="false">Ricalcola</string></resources>\n')
           sub(str(base / "widget/menu/NavMenu.java"), "mSettings.setOnClickListener(v -> onSettingsClicked());",
               "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.recalc).setOnClickListener(v -> app.organicmaps.Reroute.now(mActivity));")
+          PY
+
+      - name: Correzione curve
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          r = "libs/routing/index_router.cpp"
+          # Con le curve attive non usare i calcoli gia' pronti tra mappe
+          sub(r, "AreMwmsNear(starter) ? WorldGraphMode::Joints : WorldGraphMode::LeapsOnly",
+              "AreMwmsNear(starter) ? WorldGraphMode::Joints : (g_curveLevel.load() > 0 ? WorldGraphMode::NoLeaps : WorldGraphMode::LeapsOnly)")
+          sub(r, "namespace routing\n{", "#include <atomic>\nextern std::atomic<int> g_curveLevel;\n\nnamespace routing\n{")
+          # Penalita' piu' forte sulle strade dritte
+          sub("libs/routing/edge_estimator.cpp", "1.0 + 0.6 * level * (1.0 - curvy)", "1.0 + 1.5 * level * (1.0 - curvy)")
+          # Ricalcola subito dopo la scelta
+          sub("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java",
+              "(e, level) -> app.organicmaps.sdk.Framework.nativeSetCurveLevel(level))",
+              '''(e, level) -> {
+                            app.organicmaps.sdk.Framework.nativeSetCurveLevel(level);
+                            final app.organicmaps.sdk.routing.RoutingController rc = app.organicmaps.sdk.routing.RoutingController.get();
+                            if (rc.isNavigating())
+                              app.organicmaps.Reroute.now(activity);
+                            else if (rc.isPlanning())
+                              rc.rebuildLastRoute();
+                          })''')
           PY
 
       - name: Archivio del codice modificato
