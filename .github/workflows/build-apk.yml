@@ -134,6 +134,61 @@ jobs:
               final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
           PY
 
+      - name: Giro ad anello
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java")
+          s = p.read_text()
+          old = "final View myPosition = mFrame.findViewById(R.id.my_position);"
+          assert old in s, "pulsante posizione non trovato"
+          s = s.replace(old, old + '''
+              myPosition.setOnLongClickListener(v -> {
+                final int[] km = {50, 100, 150, 200};
+                new android.app.AlertDialog.Builder(v.getContext())
+                    .setTitle("Giro ad anello")
+                    .setItems(new String[] {"50 km", "100 km", "150 km", "200 km"}, (d, i) -> startLoop(v.getContext(), km[i]))
+                    .show();
+                return true;
+              });''', 1)
+          end = s.rstrip().rfind("}")
+          s = s[:end] + '''
+            private void startLoop(android.content.Context context, int km)
+            {
+              final app.organicmaps.sdk.bookmarks.data.MapObject me =
+                  app.organicmaps.MwmApplication.from(context).getLocationHelper().getMyPosition();
+              if (me == null)
+              {
+                android.widget.Toast.makeText(context, "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
+                return;
+              }
+              // Cerchio che passa per la posizione attuale, in una direzione casuale.
+              final double radius = km / 8.2;
+              final double heading = Math.random() * 2 * Math.PI;
+              final double kmPerLon = 111.0 * Math.cos(Math.toRadians(me.getLat()));
+              final double centerLat = me.getLat() + radius * Math.cos(heading) / 111.0;
+              final double centerLon = me.getLon() + radius * Math.sin(heading) / kmPerLon;
+              final app.organicmaps.sdk.routing.RoutingController routing = app.organicmaps.sdk.routing.RoutingController.get();
+              routing.prepare(me, loopPoint("Ritorno", me.getLat() + 0.0003, me.getLon()),
+                  app.organicmaps.sdk.Router.Vehicle);
+              for (int i = 1; i <= 3; ++i)
+              {
+                final double angle = heading + Math.PI + i * Math.PI / 2;
+                routing.addStop(loopPoint("Tappa " + i, centerLat + radius * Math.cos(angle) / 111.0,
+                    centerLon + radius * Math.sin(angle) / kmPerLon));
+              }
+            }
+
+            private static app.organicmaps.sdk.bookmarks.data.MapObject loopPoint(String name, double lat, double lon)
+            {
+              return app.organicmaps.sdk.bookmarks.data.MapObject.createMapObject(
+                  app.organicmaps.sdk.bookmarks.data.MapObject.API_POINT, name, "", lat, lon);
+            }
+          }
+          '''
+          p.write_text(s)
+          PY
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
