@@ -1,5 +1,4 @@
 
-
 name: Compila APK
 
 on:
@@ -287,6 +286,186 @@ jobs:
               '<resources><string name="moto_menu" translatable="false">Moto</string></resources>\n')
           PY
 
+      - name: Avvisi autovelox
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          base = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          (base / "SpeedCams.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.location.*;
+          import android.speech.tts.TextToSpeech;
+          import android.view.Gravity;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import java.io.*;
+          import java.net.URL;
+          import java.nio.file.Files;
+          import java.nio.file.StandardCopyOption;
+          import java.util.*;
+
+          // Avvisi autovelox. Dati: SpeedCams.world, (c) OpenStreetMap contributors, ODbL 1.0.
+          public final class SpeedCams
+          {
+            private static final String URL_CSV = "https://speedcams.world/downloads/it/it-all.csv";
+            private static final List<double[]> cams = new ArrayList<>();
+            private static final Set<double[]> warned = new HashSet<>();
+            private static LocationListener listener;
+            private static TextToSpeech tts;
+            private static TextView banner;
+
+            private static File file(Activity a) { return new File(a.getFilesDir(), "autovelox.csv"); }
+
+            public static void download(Activity a)
+            {
+              Toast.makeText(a, "Scarico gli autovelox...", Toast.LENGTH_SHORT).show();
+              new Thread(() -> {
+                String msg;
+                try (InputStream in = new URL(URL_CSV).openStream())
+                {
+                  final File tmp = new File(a.getFilesDir(), "autovelox.tmp");
+                  Files.copy(in, tmp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                  final int n = load(tmp);
+                  if (n == 0)
+                    throw new IOException("file senza dati");
+                  Files.move(tmp.toPath(), file(a).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                  msg = "Autovelox caricati: " + n + " (dati OpenStreetMap)";
+                }
+                catch (Exception e)
+                {
+                  msg = "Download non riuscito: " + e.getMessage();
+                }
+                final String text = msg;
+                a.runOnUiThread(() -> Toast.makeText(a, text, Toast.LENGTH_LONG).show());
+              }).start();
+            }
+
+            // Colonne: id,latitude,longitude,name,type,maxspeed,...
+            private static synchronized int load(File f) throws IOException
+            {
+              final List<double[]> list = new ArrayList<>();
+              for (String line : Files.readAllLines(f.toPath()))
+              {
+                final String[] c = line.split(",(?=(?:[^\\"]*\\"[^\\"]*\\")*[^\\"]*$)", -1);
+                try
+                {
+                  double limit = 0;
+                  if (c.length > 5 && c[5].matches("[0-9]+"))
+                    limit = Double.parseDouble(c[5]);
+                  list.add(new double[] {Double.parseDouble(c[1]), Double.parseDouble(c[2]), limit});
+                }
+                catch (RuntimeException ignored) {}
+              }
+              if (!list.isEmpty())
+              {
+                cams.clear();
+                cams.addAll(list);
+                warned.clear();
+              }
+              return list.size();
+            }
+
+            public static void start(Activity a)
+            {
+              stop(a);
+              try
+              {
+                if (file(a).exists())
+                  load(file(a));
+                tts = new TextToSpeech(a.getApplicationContext(), status -> {
+                  if (status == TextToSpeech.SUCCESS && tts != null)
+                    tts.setLanguage(Locale.ITALIAN);
+                });
+                listener = new LocationListener() {
+                  @Override public void onLocationChanged(Location l) { check(a, l); }
+                  @Override public void onStatusChanged(String p, int s, android.os.Bundle b) {}
+                  @Override public void onProviderEnabled(String p) {}
+                  @Override public void onProviderDisabled(String p) {}
+                };
+                a.getSystemService(LocationManager.class)
+                    .requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 5, listener);
+              }
+              catch (SecurityException | IllegalArgumentException | IOException e)
+              {
+                listener = null;
+              }
+            }
+
+            public static void stop(Activity a)
+            {
+              if (listener != null)
+                a.getSystemService(LocationManager.class).removeUpdates(listener);
+              listener = null;
+              if (tts != null)
+                tts.shutdown();
+              tts = null;
+            }
+
+            private static synchronized void check(Activity a, Location me)
+            {
+              final float range = Math.max(400, me.getSpeed() * 30);
+              final float[] r = new float[2];
+              for (double[] c : cams)
+              {
+                if (Math.abs(c[0] - me.getLatitude()) > 0.02 || Math.abs(c[1] - me.getLongitude()) > 0.03)
+                  continue;
+                Location.distanceBetween(me.getLatitude(), me.getLongitude(), c[0], c[1], r);
+                if (r[0] > range + 500)
+                  warned.remove(c);
+                // Solo se ci si muove verso l'autovelox.
+                final boolean ahead = me.hasBearing() && Math.abs(Math.IEEEremainder(r[1] - me.getBearing(), 360)) < 40;
+                if (r[0] <= range && ahead && warned.add(c))
+                  alert(a, (int) (Math.round(r[0] / 50.0) * 50), (int) c[2]);
+              }
+            }
+
+            private static void alert(Activity a, int meters, int limit)
+            {
+              final String text = "Autovelox tra " + meters + " metri" + (limit > 0 ? ", limite " + limit : "");
+              if (tts != null)
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "autovelox");
+              if (banner != null && banner.getParent() != null)
+                ((android.view.ViewGroup) banner.getParent()).removeView(banner);
+              final TextView view = new TextView(a);
+              view.setText(text);
+              view.setTextSize(28);
+              view.setTextColor(0xFFFFFFFF);
+              view.setBackgroundColor(0xFFC92A2A);
+              view.setGravity(Gravity.CENTER);
+              view.setPadding(24, 48, 24, 48);
+              a.addContentView(view, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+              view.postDelayed(() -> view.setVisibility(android.view.View.GONE), 8000);
+              banner = view;
+            }
+          }
+          ''')
+          m = base / "MwmActivity.java"
+          s = m.read_text()
+          for method, call in (("onResume", "start"), ("onPause", "stop")):
+              s, n = re.subn(r"(void %s\(\)\s*\{)" % method,
+                             r"\1\n    SpeedCams.%s(this);" % call, s, count=1)
+              assert n == 1, method
+          m.write_text(s)
+          b = base / "maplayer/MapButtonsController.java"
+          s = b.read_text()
+          for old, new in (('"Segui traccia GPX"}', '"Segui traccia GPX", "Scarica/aggiorna autovelox"}'),
+                           ("if (i == 0)\n", "if (i == 3)\n            app.organicmaps.SpeedCams.download(activity);\n          else if (i == 0)\n")):
+              assert old in s, old
+              s = s.replace(old, new, 1)
+          b.write_text(s)
+          PY
+
+      - name: Archivio del codice modificato
+        run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codice-sorgente
+          path: ${{ runner.temp }}/tornanti-sorgente.tar.gz
+          retention-days: 90
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -322,3 +501,5 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
+
+        
