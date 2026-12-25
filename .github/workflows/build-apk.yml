@@ -1293,6 +1293,307 @@ jobs:
           sub(b, "if (i == 7)\n", "if (i == 8)\n            activity.startActivity(new android.content.Intent(activity, app.organicmaps.GpxFolderActivity.class));\n          else if (i == 7)\n")
           PY
 
+      - name: Voce e avviso autovelox
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          a = "android/sdk/src/main/java/app/organicmaps/sdk/SpeedAlerts.java"
+          # Tutti gli schermi attivi (telefono e auto) ricevono l'avviso
+          sub(a, "  private static int clients;\n",
+              "  private static final List<SpeedAlerts> active = new ArrayList<>();\n")
+          sub(a, "      ++clients;\n", "      active.add(this);\n")
+          sub(a, "      --clients;\n", "      active.remove(this);\n")
+          sub(a, "if (tts != null)\n            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, \"autovelox\");\n          screen.show(text);",
+              "speak(text);\n          for (SpeedAlerts s : active)\n            s.screen.show(text);")
+          # Voce intera: audio di navigazione e una pausa per aprire l'audio dell'auto
+          sub(a, "tts.setLanguage(Locale.ITALIAN);", '''{
+                    tts.setLanguage(Locale.ITALIAN);
+                    tts.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                  }''')
+          sub(a, "  private void check(Location me)", '''  private void speak(String text)
+            {
+              if (tts == null)
+                return;
+              final android.media.AudioManager audio =
+                  (android.media.AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+              audio.requestAudioFocus(null, android.media.AudioManager.STREAM_MUSIC,
+                  android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+              tts.playSilentUtterance(900, TextToSpeech.QUEUE_ADD, "prima");
+              tts.speak("Attenzione. " + text, TextToSpeech.QUEUE_ADD, null, "autovelox");
+              tts.playSilentUtterance(500, TextToSpeech.QUEUE_ADD, "dopo");
+              new android.os.Handler(android.os.Looper.getMainLooper())
+                  .postDelayed(() -> audio.abandonAudioFocus(null), 9000);
+            }
+
+            private void check(Location me)''')
+          # Riquadro di avviso sullo schermo dell'auto
+          sub("android/libs/car/src/main/java/app/organicmaps/car/screens/NavigationScreen.java",
+              "text -> CarToast.makeText(getCarContext(), text, CarToast.LENGTH_LONG).show());",
+              '''text -> {
+                    if (getCarContext().getCarAppApiLevel() >= 5)
+                      getCarContext().getCarService(androidx.car.app.AppManager.class).showAlert(
+                          new androidx.car.app.model.Alert.Builder(1,
+                              androidx.car.app.model.CarText.create(text), 8000).build());
+                    else
+                      CarToast.makeText(getCarContext(), text, CarToast.LENGTH_LONG).show();
+                  });''')
+          PY
+
+      - name: Meteo e traffico
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          sdk = "android/sdk/src/main/java/app/organicmaps/sdk/"
+          pathlib.Path(sdk + "RoadInfo.java").write_text('''package app.organicmaps.sdk;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.location.Location;
+          import android.location.LocationManager;
+          import android.os.Handler;
+          import android.os.Looper;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.*;
+          import org.json.*;
+
+          // Meteo: Weather data by Open-Meteo.com (CC BY 4.0). Traffico: TomTom.
+          public final class RoadInfo
+          {
+            private static long nextTraffic, nextWeather, weatherSaid;
+            private static String lastWeather = "";
+            private static volatile List<Object[]> incidents = new ArrayList<>();
+            private static final Set<String> said = new HashSet<>();
+
+            private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("moto", Context.MODE_PRIVATE); }
+
+            static void update(Context c, Location me)
+            {
+              final long now = System.currentTimeMillis();
+              if (prefs(c).getBoolean("meteo", true) && now >= nextWeather)
+              {
+                nextWeather = now + 15 * 60000;
+                final Location at = new Location(me);
+                new Thread(() -> {
+                  try
+                  {
+                    final String text = weather(at);
+                    final long t = System.currentTimeMillis();
+                    if (!text.isEmpty() && (!text.equals(lastWeather) || t - weatherSaid > 3600000))
+                    {
+                      weatherSaid = t;
+                      post(text);
+                    }
+                    lastWeather = text;
+                  }
+                  catch (Exception e) { nextWeather = System.currentTimeMillis() + 60000; }
+                }).start();
+              }
+              final String key = prefs(c).getString("tomtom", "");
+              if (!prefs(c).getBoolean("traffico", true) || key.isEmpty())
+                return;
+              if (now >= nextTraffic)
+              {
+                nextTraffic = now + 5 * 60000;
+                final Location at = new Location(me);
+                new Thread(() -> {
+                  try { incidents = traffic(key, at); }
+                  catch (Exception e) { nextTraffic = System.currentTimeMillis() + 60000; }
+                }).start();
+              }
+              // Avvisa solo per gli eventi entro 5 km nella direzione di marcia
+              if (!me.hasBearing())
+                return;
+              final float[] r = new float[2];
+              for (Object[] i : incidents)
+              {
+                Location.distanceBetween(me.getLatitude(), me.getLongitude(), (double) i[1], (double) i[2], r);
+                if (r[0] < 5000 && Math.abs(Math.IEEEremainder(r[1] - me.getBearing(), 360)) < 50 && said.add((String) i[0]))
+                  SpeedAlerts.announce("Traffico tra " + Math.max(1, Math.round(r[0] / 1000)) + " chilometri: " + i[3]);
+              }
+            }
+
+            private static void post(String text)
+            {
+              new Handler(Looper.getMainLooper()).post(() -> SpeedAlerts.announce(text));
+            }
+
+            private static JSONObject get(String url) throws Exception
+            {
+              final HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+              h.setConnectTimeout(10000);
+              h.setReadTimeout(10000);
+              if (h.getResponseCode() != 200)
+                throw new java.io.IOException("errore " + h.getResponseCode());
+              try (InputStream in = h.getInputStream(); Scanner s = new Scanner(in, "UTF-8"))
+              {
+                return new JSONObject(s.useDelimiter("\\\\A").next());
+              }
+            }
+
+            // Meteo circa 10 km piu' avanti; stringa vuota se non c'e' nulla da segnalare
+            private static String weather(Location me) throws Exception
+            {
+              double lat = me.getLatitude(), lon = me.getLongitude();
+              if (me.hasBearing())
+              {
+                final double b = Math.toRadians(me.getBearing());
+                lat += 0.09 * Math.cos(b);
+                lon += 0.09 * Math.sin(b) / Math.cos(Math.toRadians(lat));
+              }
+              final JSONObject now = get("https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+                  + "&current=temperature_2m,precipitation,weather_code,wind_gusts_10m").getJSONObject("current");
+              final int code = now.getInt("weather_code");
+              final List<String> list = new ArrayList<>();
+              if (code >= 95)
+                list.add("temporale");
+              else if ((code >= 71 && code <= 77) || code == 85 || code == 86)
+                list.add("neve");
+              else if (now.getDouble("precipitation") > 0)
+                list.add("pioggia");
+              if (code == 45 || code == 48)
+                list.add("nebbia");
+              if (now.getDouble("wind_gusts_10m") >= 45)
+                list.add("raffiche di vento forte");
+              if (now.getDouble("temperature_2m") <= 3)
+                list.add("rischio ghiaccio");
+              return list.isEmpty() ? "" : "Meteo più avanti: " + android.text.TextUtils.join(", ", list);
+            }
+
+            private static List<Object[]> traffic(String key, Location me) throws Exception
+            {
+              final double lat = me.getLatitude(), lon = me.getLongitude();
+              final JSONArray all = get("https://api.tomtom.com/traffic/services/5/incidentDetails?key="
+                  + java.net.URLEncoder.encode(key, "UTF-8") + "&bbox=" + (lon - 0.14) + "," + (lat - 0.1) + ","
+                  + (lon + 0.14) + "," + (lat + 0.1) + "&language=it-IT&timeValidityFilter=present&fields="
+                  + java.net.URLEncoder.encode("{incidents{geometry{type,coordinates},properties{id,iconCategory,events{description}}}}", "UTF-8"))
+                  .getJSONArray("incidents");
+              final List<Object[]> list = new ArrayList<>();
+              for (int i = 0; i < all.length(); ++i)
+              {
+                final JSONObject item = all.getJSONObject(i);
+                final JSONObject shape = item.getJSONObject("geometry");
+                JSONArray point = shape.getJSONArray("coordinates");
+                if (!"Point".equals(shape.getString("type")))
+                  point = point.getJSONArray(0);
+                final JSONObject info = item.getJSONObject("properties");
+                final int category = info.optInt("iconCategory");
+                String what = category == 1 ? "incidente" : category == 6 ? "coda" : category == 8 ? "strada chiusa"
+                    : category == 9 ? "lavori" : null;
+                final JSONArray events = info.optJSONArray("events");
+                if (what == null)
+                  what = events != null && events.length() > 0 ? events.getJSONObject(0).optString("description", "rallentamento")
+                      : "rallentamento";
+                list.add(new Object[] {info.optString("id", "" + i), point.getDouble(1), point.getDouble(0), what});
+              }
+              return list;
+            }
+
+            // Controllo immediato, per verificare la chiave
+            public static void test(Context c)
+            {
+              nextTraffic = nextWeather = 0;
+              said.clear();
+              lastWeather = "";
+              final Handler ui = new Handler(Looper.getMainLooper());
+              Location last = null;
+              try { last = c.getSystemService(LocationManager.class).getLastKnownLocation(LocationManager.GPS_PROVIDER); }
+              catch (SecurityException ignored) {}
+              if (last == null)
+              {
+                android.widget.Toast.makeText(c, "Posizione non ancora disponibile", android.widget.Toast.LENGTH_LONG).show();
+                return;
+              }
+              final Location me = last;
+              final String key = prefs(c).getString("tomtom", "");
+              new Thread(() -> {
+                String result;
+                try
+                {
+                  final String w = weather(me);
+                  result = w.isEmpty() ? "Meteo: nessun avviso" : w;
+                }
+                catch (Exception e) { result = "Meteo non disponibile"; }
+                try
+                {
+                  result += key.isEmpty() ? ". Chiave TomTom mancante" : ". Eventi di traffico in zona: " + traffic(key, me).size();
+                }
+                catch (Exception e) { result += ". TomTom non risponde: controlla chiave e rete"; }
+                final String text = result;
+                ui.post(() -> android.widget.Toast.makeText(c, text, android.widget.Toast.LENGTH_LONG).show());
+              }).start();
+            }
+          }
+          ''')
+          a = sdk + "SpeedAlerts.java"
+          sub(a, "public void onLocationChanged(Location l) { check(l); }",
+              "public void onLocationChanged(Location l) { check(l); RoadInfo.update(context, l); }")
+          sub(a, "  private void speak(String text)", '''  static void announce(String text)
+            {
+              if (active.isEmpty())
+                return;
+              active.get(active.size() - 1).speak(text);
+              for (SpeedAlerts s : active)
+                s.screen.show(text);
+            }
+
+            private void speak(String text)''')
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "RoadMenu.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import android.widget.EditText;
+
+          public final class RoadMenu
+          {
+            public static void show(Activity a)
+            {
+              final SharedPreferences p = a.getSharedPreferences("moto", 0);
+              final boolean meteo = p.getBoolean("meteo", true);
+              final boolean traffico = p.getBoolean("traffico", true);
+              new AlertDialog.Builder(a)
+                  .setTitle("Meteo (Open-Meteo.com) e traffico (TomTom)")
+                  .setItems(new String[] {"Inserisci chiave TomTom", meteo ? "Disattiva avvisi meteo" : "Attiva avvisi meteo",
+                      traffico ? "Disattiva avvisi traffico" : "Attiva avvisi traffico", "Controlla ora"}, (d, i) -> {
+                    if (i == 0)
+                    {
+                      final EditText field = new EditText(a);
+                      field.setSingleLine(true);
+                      field.setText(p.getString("tomtom", ""));
+                      new AlertDialog.Builder(a).setTitle("Chiave API TomTom").setView(field)
+                          .setPositiveButton("Salva", (e, w) -> p.edit().putString("tomtom", field.getText().toString().trim()).apply())
+                          .setNegativeButton("Annulla", null).show();
+                    }
+                    else if (i == 1)
+                      p.edit().putBoolean("meteo", !meteo).apply();
+                    else if (i == 2)
+                      p.edit().putBoolean("traffico", !traffico).apply();
+                    else
+                      app.organicmaps.sdk.RoadInfo.test(a);
+                  })
+                  .show();
+            }
+          }
+          ''')
+          b = app + "maplayer/MapButtonsController.java"
+          sub(b, '"Cartella GPX per Android Auto"}', '"Cartella GPX per Android Auto", "Meteo e traffico"}')
+          sub(b, "if (i == 8)\n", "if (i == 9)\n            app.organicmaps.RoadMenu.show(activity);\n          else if (i == 8)\n")
+          # Il controllo autovelox disattivati non deve fermare meteo e traffico
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -1337,3 +1638,5 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
+    
+ 
