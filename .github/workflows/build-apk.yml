@@ -812,7 +812,7 @@ jobs:
           sub(res + "layout/activity_splash.xml", "@drawable/ic_splash", "@drawable/moto_splash")
           sub(res + "layout/activity_splash.xml", "@string/splash_subtitle", "@string/moto_subtitle")
           pathlib.Path(res + "values/moto_splash.xml").write_text(
-              '<resources><string name="moto_subtitle" translatable="false">La tua strada, curva dopo curva</string></resources>\\n')
+              '<resources><string name="moto_subtitle" translatable="false">La tua strada, curva dopo curva</string></resources>')
           PY
 
       - name: Grafiche Tornanti e niente donazioni
@@ -1130,6 +1130,167 @@ jobs:
                 builder.addAction(new Action.Builder().setTitle("Ricalcola")
                     .setOnClickListener(() -> app.organicmaps.sdk.Framework.nativeRerouteNow()).build());
               builder.addAction(createTtsAction());''')
+          PY
+
+      - name: Tracce GPX su Android Auto
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          car = "android/libs/car/src/main/java/app/organicmaps/car/screens/"
+          pathlib.Path(car + "TracksScreen.java").write_text('''package app.organicmaps.car.screens;
+
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.provider.DocumentsContract;
+          import androidx.annotation.NonNull;
+          import androidx.car.app.CarContext;
+          import androidx.car.app.CarToast;
+          import androidx.car.app.Screen;
+          import androidx.car.app.model.*;
+          import app.organicmaps.sdk.bookmarks.data.BookmarkCategory;
+          import app.organicmaps.sdk.bookmarks.data.BookmarkManager;
+          import app.organicmaps.sdk.routing.RoutingController;
+          import java.util.*;
+
+          public class TracksScreen extends Screen
+          {
+            private static final int PAGE = 5;
+            private final int mFrom;
+
+            public TracksScreen(@NonNull CarContext context, int from)
+            {
+              super(context);
+              mFrom = from;
+            }
+
+            private static final class Entry
+            {
+              String title;
+              Runnable action;
+              Entry(String t, Runnable a) { title = t; action = a; }
+            }
+
+            @NonNull
+            @Override
+            public Template onGetTemplate()
+            {
+              final List<Entry> entries = new ArrayList<>();
+              for (BookmarkCategory category : BookmarkManager.INSTANCE.getCategories())
+                for (int i = 0; i < category.getTracksCount(); ++i)
+                {
+                  final long id = category.getTrackIdByPosition(i);
+                  entries.add(new Entry("Segui: " + category.getName() + " " + (i + 1), () -> follow(id)));
+                }
+              addFiles(entries);
+
+              final ItemList.Builder list = new ItemList.Builder().setNoItemsMessage("Scegli la cartella GPX dal telefono");
+              for (int i = mFrom; i < Math.min(entries.size(), mFrom + PAGE); ++i)
+              {
+                final Entry e = entries.get(i);
+                list.addItem(new Row.Builder().setTitle(e.title).setOnClickListener(e.action::run).build());
+              }
+              if (entries.size() > mFrom + PAGE)
+                list.addItem(new Row.Builder().setTitle("Altri...")
+                    .setOnClickListener(() -> getScreenManager().push(new TracksScreen(getCarContext(), mFrom + PAGE))).build());
+              return new ListTemplate.Builder().setTitle("Tracce GPX").setHeaderAction(Action.BACK)
+                  .setSingleList(list.build()).build();
+            }
+
+            private void addFiles(List<Entry> entries)
+            {
+              final String saved = getCarContext().getSharedPreferences("moto", 0).getString("gpxDir", null);
+              if (saved == null)
+                return;
+              try
+              {
+                final Uri tree = Uri.parse(saved);
+                final Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+                final String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+                try (Cursor c = getCarContext().getContentResolver().query(children, columns, null, null, null))
+                {
+                  while (c != null && c.moveToNext())
+                  {
+                    final String name = c.getString(1);
+                    if (!name.toLowerCase(Locale.ROOT).endsWith(".gpx"))
+                      continue;
+                    final Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0));
+                    entries.add(new Entry("Importa: " + name, () -> load(file)));
+                  }
+                }
+              }
+              catch (RuntimeException e)
+              {
+                CarToast.makeText(getCarContext(), "Cartella GPX non leggibile", CarToast.LENGTH_LONG).show();
+              }
+            }
+
+            private void load(Uri file)
+            {
+              final boolean ok = BookmarkManager.INSTANCE.importBookmarksFile(
+                  getCarContext().getContentResolver(), file, getCarContext().getCacheDir());
+              CarToast.makeText(getCarContext(), ok ? "Importata. Tra poco compare in alto come 'Segui'" : "Importazione fallita",
+                  CarToast.LENGTH_LONG).show();
+              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::invalidate, 2000);
+            }
+
+            private void follow(long id)
+            {
+              final String result = RoutingController.get().navigateTrack(id).name();
+              if (!"Ok".equals(result))
+                CarToast.makeText(getCarContext(), "Impossibile seguire la traccia: " + result, CarToast.LENGTH_LONG).show();
+            }
+          }
+          ''')
+          sub(car + "MapScreen.java", "itemsBuilder.addItem(createBookmarksItem());",
+              '''itemsBuilder.addItem(createBookmarksItem());
+              itemsBuilder.addItem(new GridItem.Builder()
+                  .setImage(new CarIcon.Builder(IconCompat.createWithResource(getCarContext(), R.drawable.ic_bookmarks_and_tracks)).build())
+                  .setTitle("Tracce GPX")
+                  .setOnClickListener(() -> getScreenManager().push(new TracksScreen(getCarContext(), 0)))
+                  .build());''')
+
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "GpxFolderActivity.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.widget.Toast;
+
+          public class GpxFolderActivity extends Activity
+          {
+            @Override
+            protected void onCreate(Bundle state)
+            {
+              super.onCreate(state);
+              if (state == null)
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 1);
+            }
+
+            @Override
+            protected void onActivityResult(int request, int result, Intent data)
+            {
+              super.onActivityResult(request, result, data);
+              if (result == RESULT_OK && data != null && data.getData() != null)
+              {
+                getContentResolver().takePersistableUriPermission(data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getSharedPreferences("moto", 0).edit().putString("gpxDir", data.getData().toString()).apply();
+                Toast.makeText(getApplicationContext(), "Cartella GPX salvata", Toast.LENGTH_LONG).show();
+              }
+              finish();
+            }
+          }
+          ''')
+          sub("android/app/src/main/AndroidManifest.xml", "</application>",
+              '  <activity android:name="app.organicmaps.GpxFolderActivity" android:exported="false"\n'
+              '        android:theme="@android:style/Theme.Translucent.NoTitleBar" />\n  </application>')
+          b = app + "maplayer/MapButtonsController.java"
+          sub(b, '"Carburante e consumi"}', '"Carburante e consumi", "Cartella GPX per Android Auto"}')
+          sub(b, "if (i == 7)\n", "if (i == 8)\n            activity.startActivity(new android.content.Intent(activity, app.organicmaps.GpxFolderActivity.class));\n          else if (i == 7)\n")
           PY
 
       - name: Archivio del codice modificato
