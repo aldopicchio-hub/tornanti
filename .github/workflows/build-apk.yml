@@ -15,6 +15,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: organicmaps/organicmaps
+          ref: 7af3aab267f6d413d1dcad3e5ee9209c3adcbe0a
           submodules: recursive
           fetch-depth: 200
 
@@ -632,6 +633,162 @@ jobs:
               '<resources><string name="poi" translatable="false">Cerca lungo il viaggio</string></resources>\n')
           sub(base + "widget/menu/NavMenu.java", "mSettings.setOnClickListener(v -> onSettingsClicked());",
               "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.poi).setOnClickListener(v -> app.organicmaps.Poi.show(mActivity));")
+          PY
+
+      - name: Carburante
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          base = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(base + "Fuel.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.location.*;
+          import android.text.InputType;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public final class Fuel
+          {
+            private static LocationListener listener;
+            private static Location last;
+
+            private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("fuel", Context.MODE_PRIVATE); }
+            private static float get(Context c, String key, float def) { return prefs(c).getFloat(key, def); }
+            private static void put(Context c, String key, float v) { prefs(c).edit().putFloat(key, v).apply(); }
+
+            private static float range(Context c) { return get(c, "tank", 15) * get(c, "kml", 20); }
+            private static float left(Context c) { return Math.max(0, range(c) - get(c, "km", 0)); }
+
+            private static String status(Context c)
+            {
+              final float kml = get(c, "kml", 20);
+              return String.format("Autonomia residua circa %.0f km (%.1f litri)", left(c), left(c) / kml);
+            }
+
+            public static void show(Activity a)
+            {
+              new AlertDialog.Builder(a)
+                  .setTitle("Carburante")
+                  .setItems(new String[] {"Autonomia residua", "Ho fatto il pieno", "Impostazioni"}, (d, i) -> {
+                    if (i == 1)
+                    {
+                      put(a, "km", 0);
+                      prefs(a).edit().putInt("level", 0).apply();
+                    }
+                    if (i == 2)
+                      settings(a);
+                    else
+                      Toast.makeText(a, status(a), Toast.LENGTH_LONG).show();
+                  })
+                  .show();
+            }
+
+            private static void settings(Activity a)
+            {
+              final String[] labels = {"Serbatoio (litri)", "Consumo (km con un litro)", "Avvisa quando restano (km)",
+                  "Km percorsi dall'ultimo pieno"};
+              final String[] keys = {"tank", "kml", "warn", "km"};
+              final float[] defaults = {15, 20, 50, 0};
+              final EditText[] fields = new EditText[keys.length];
+              final LinearLayout box = new LinearLayout(a);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setPadding(48, 16, 48, 0);
+              for (int i = 0; i < keys.length; ++i)
+              {
+                final TextView label = new TextView(a);
+                label.setText(labels[i]);
+                box.addView(label);
+                fields[i] = new EditText(a);
+                fields[i].setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                fields[i].setText(String.valueOf(Math.round(get(a, keys[i], defaults[i]) * 10) / 10f));
+                box.addView(fields[i]);
+              }
+              final android.widget.ScrollView scroll = new android.widget.ScrollView(a);
+              scroll.addView(box);
+              new AlertDialog.Builder(a)
+                  .setTitle("Impostazioni moto")
+                  .setView(scroll)
+                  .setPositiveButton("Salva", (d, w) -> {
+                    for (int i = 0; i < keys.length; ++i)
+                    {
+                      try
+                      {
+                        final float v = Float.parseFloat(fields[i].getText().toString().replace(',', '.'));
+                        if (v > 0 || (i == 3 && v == 0))
+                          put(a, keys[i], v);
+                      }
+                      catch (NumberFormatException ignored) {}
+                    }
+                    prefs(a).edit().putInt("level", 0).apply();
+                    Toast.makeText(a, status(a), Toast.LENGTH_LONG).show();
+                  })
+                  .setNegativeButton("Annulla", null)
+                  .show();
+            }
+
+            public static void start(Activity a)
+            {
+              stop(a);
+              last = null;
+              listener = new LocationListener() {
+                @Override public void onLocationChanged(Location l) { move(a, l); }
+                @Override public void onStatusChanged(String p, int s, android.os.Bundle b) {}
+                @Override public void onProviderEnabled(String p) {}
+                @Override public void onProviderDisabled(String p) {}
+              };
+              try
+              {
+                a.getSystemService(LocationManager.class)
+                    .requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000, 10, listener);
+              }
+              catch (SecurityException | IllegalArgumentException e)
+              {
+                listener = null;
+              }
+            }
+
+            public static void stop(Activity a)
+            {
+              if (listener != null)
+                a.getSystemService(LocationManager.class).removeUpdates(listener);
+              listener = null;
+            }
+
+            private static void move(Activity a, Location l)
+            {
+              if (l.getAccuracy() > 30)
+                return;
+              if (last != null && l.getSpeed() > 1.5f)
+                put(a, "km", get(a, "km", 0) + last.distanceTo(l) / 1000);
+              last = l;
+              // Livelli di avviso: 1 = meta' serbatoio, 2 = soglia impostata, 3 = quasi vuoto
+              final float left = left(a);
+              final int level = left <= 15 ? 3 : left <= get(a, "warn", 50) ? 2 : left <= range(a) / 2 ? 1 : 0;
+              if (level > prefs(a).getInt("level", 0))
+              {
+                prefs(a).edit().putInt("level", level).apply();
+                final String head = level == 3 ? "CARBURANTE QUASI FINITO. " : level == 2 ? "Fai rifornimento. " : "Meta' serbatoio. ";
+                Toast.makeText(a, head + status(a), Toast.LENGTH_LONG).show();
+              }
+            }
+          }
+          ''')
+          m = base + "MwmActivity.java"
+          sub(m, "SpeedCams.start(this);", "SpeedCams.start(this);\n    Fuel.start(this);")
+          sub(m, "SpeedCams.stop(this);", "SpeedCams.stop(this);\n    Fuel.stop(this);")
+          b = base + "maplayer/MapButtonsController.java"
+          sub(b, '"Cerca benzina, cibo, alloggi..."}', '"Cerca benzina, cibo, alloggi...", "Carburante e consumi"}')
+          sub(b, "if (i == 6)\n", "if (i == 7)\n            app.organicmaps.Fuel.show(activity);\n          else if (i == 6)\n")
           PY
 
       - name: Archivio del codice modificato
