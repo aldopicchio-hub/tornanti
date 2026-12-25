@@ -15,8 +15,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: organicmaps/organicmaps
-          ref: 7af3aab267f6d413d1dcad3e5ee9209c3adcbe0a
-          submodules: recursive
+                   submodules: recursive
           fetch-depth: 200
 
       - name: Modifiche moto
