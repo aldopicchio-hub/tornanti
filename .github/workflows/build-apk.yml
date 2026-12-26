@@ -2614,6 +2614,41 @@ jobs:
               '        android:label="@string/moto_menu" />\n  </application>', 1))
           PY
 
+      - name: Invito al gruppo
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/GroupActivity.java")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          # Accetta anche l'intero messaggio di invito incollato
+          sub('if (!code.matches("[A-Za-z0-9]{10,40}"))',
+              'final java.util.regex.Matcher found = java.util.regex.Pattern.compile("[A-Za-z0-9]{20}").matcher(code);\n    if (!found.find())')
+          sub('''      addMe(code, nick, false);
+                return "Richiesta inviata: attendi l'approvazione";''', '''      final String id = found.group();
+                try
+                {
+                  addMe(id, nick, false);
+                }
+                catch (IOException e)
+                {
+                  final String why = String.valueOf(e.getMessage());
+                  if (why.contains("already exists"))
+                  {
+                    prefs.edit().putString("group", id).apply();
+                    return "Eri gia' iscritto: controlla il tuo stato";
+                  }
+                  if (why.contains("insufficient permissions"))
+                    return "Invito rifiutato: controlla il codice (maiuscole comprese) e che il gruppo esista";
+                  return "Errore: " + why;
+                }
+                return "Richiesta inviata: attendi l'approvazione";''')
+          p.write_text(s)
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -2658,3 +2693,4 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
+       
