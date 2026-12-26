@@ -2452,6 +2452,18 @@ jobs:
           g.write_text(s)
           PY
 
+      - name: Via il pulsante col logo
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java")
+          s = p.read_text()
+          old = "mButtonsMap.put(MapButtons.help, helpButton);"
+          assert old in s, "pulsante non trovato"
+          # Il pulsante col logo resta nascosto; aiuto e crediti restano nelle Impostazioni
+          p.write_text(s.replace(old, "helpButton.setVisibility(View.GONE);", 1))
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
