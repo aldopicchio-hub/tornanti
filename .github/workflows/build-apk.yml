@@ -2464,6 +2464,156 @@ jobs:
           p.write_text(s.replace(old, "helpButton.setVisibility(View.GONE);", 1))
           PY
 
+      - name: Stile come Impostazioni
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          app = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          builder = "new com.google.android.material.dialog.MaterialAlertDialogBuilder("
+          # Tutte le finestre moto con lo stesso tema usato dall'app
+          for name in ("Poi.java", "SpeedCams.java", "RoadMenu.java", "Fuel.java", "GroupActivity.java",
+                       "maplayer/MapButtonsController.java"):
+              f = app / name
+              s, n = re.subn(r"new (?:android\.app\.)?AlertDialog\.Builder\(([^()]*(?:\(\))?)\)",
+                             lambda m: builder + m.group(1) + ", app.organicmaps.R.style.MwmTheme_AlertDialog)", f.read_text())
+              assert n, name
+              f.write_text(s)
+
+          # Pagina Gruppo come le Impostazioni: intestazione colorata e righe di elenco
+          g = app / "GroupActivity.java"
+          s = g.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub("public class GroupActivity extends Activity", "public class GroupActivity extends androidx.appcompat.app.AppCompatActivity")
+          sub("box.setPadding(40, 80, 40, 40);", "box.setFitsSystemWindows(true);")
+          sub('''    final Button b = new Button(this);
+              b.setText(text);''', '''    final TextView b = new TextView(this);
+              b.setText(text);
+              b.setTextAppearance(this, attr(android.R.attr.textAppearanceListItem));
+              b.setBackgroundResource(attr(android.R.attr.selectableItemBackground));
+              b.setPadding(48, 40, 48, 40);''')
+          sub("    box.removeAllViews();\n", '''    box.removeAllViews();
+              final TextView header = new TextView(this);
+              header.setText("Gruppo");
+              header.setTextSize(20);
+              header.setTextColor(0xFFFFFFFF);
+              header.setBackgroundColor(getResources().getColor(attr(androidx.appcompat.R.attr.colorPrimary)));
+              header.setPadding(48, 40, 48, 40);
+              box.addView(header);
+          ''')
+          sub("  private void render()", '''  private int attr(int id)
+            {
+              final android.util.TypedValue value = new android.util.TypedValue();
+              getTheme().resolveAttribute(id, value, true);
+              return value.resourceId;
+            }
+
+            private void render()''')
+          g.write_text(s)
+          m = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          s = m.read_text()
+          sub('android:name="app.organicmaps.GroupActivity" android:exported="false"\n        android:theme="@android:style/Theme.DeviceDefault"',
+              'android:name="app.organicmaps.GroupActivity" android:exported="false"\n        android:theme="@style/MwmTheme"')
+          m.write_text(s)
+          PY
+
+      - name: Menu Moto a pagina intera
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          app = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          res = pathlib.Path("android/app/src/main/res")
+          f = app / "maplayer/MapButtonsController.java"
+          s = f.read_text()
+          start = s.index("  public static void showMotoMenu(")
+          a = s.index("[which];\n", start) + len("[which];\n")
+          b = s.rindex("        })\n        .show();\n  }\n}")
+          body = s[a:b]
+          # Il menu diventa una pagina; le azioni restano le stesse
+          f.write_text(s[:start] + '''  private static java.lang.ref.WeakReference<android.app.Activity> sMap;
+
+            public static void showMotoMenu(android.app.Activity activity)
+            {
+              sMap = new java.lang.ref.WeakReference<>(activity);
+              activity.startActivity(new android.content.Intent(activity, app.organicmaps.settings.MotoActivity.class));
+            }
+
+            // Esegue la voce scelta sulla mappa, dopo la chiusura della pagina
+            public static void runMoto(int i)
+            {
+              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                final android.app.Activity map = sMap == null ? null : sMap.get();
+                if (map != null && !map.isFinishing())
+                  motoAction(map, i);
+              }, 400);
+            }
+
+            private static void motoAction(android.app.Activity activity, int i)
+            {
+          ''' + body + "  }\n}\n")
+          pkg = app / "settings"
+          (pkg / "MotoActivity.java").write_text('''package app.organicmaps.settings;
+
+          import androidx.fragment.app.Fragment;
+          import app.organicmaps.R;
+          import app.organicmaps.base.BaseToolbarActivity;
+
+          public class MotoActivity extends BaseToolbarActivity
+          {
+            @Override
+            protected int getContentLayoutResId()
+            {
+              return R.layout.activity_settings;
+            }
+
+            @Override
+            protected Class<? extends Fragment> getFragmentClass()
+            {
+              return MotoFragment.class;
+            }
+          }
+          ''')
+          (pkg / "MotoFragment.java").write_text('''package app.organicmaps.settings;
+
+          import androidx.annotation.NonNull;
+          import androidx.preference.Preference;
+          import app.organicmaps.R;
+          import app.organicmaps.maplayer.MapButtonsController;
+
+          public class MotoFragment extends BaseXmlSettingsFragment
+          {
+            @Override
+            protected int getXmlResources()
+            {
+              return R.xml.prefs_moto;
+            }
+
+            @Override
+            public boolean onPreferenceTreeClick(@NonNull Preference preference)
+            {
+              requireActivity().finish();
+              MapButtonsController.runMoto(Integer.parseInt(preference.getKey()));
+              return true;
+            }
+          }
+          ''')
+          items = [(0, "Giro ad anello"), (1, "Scelta curve"), (2, "Segui traccia GPX"), (4, "Ricalcola ora"),
+                   (5, "Ricalcolo automatico / manuale"), (7, "Carburante e consumi"), (8, "Cartella GPX per Android Auto"),
+                   (9, "Meteo e traffico")]
+          rows = "".join(f'  <Preference android:key="{k}" android:title="{t}" android:persistent="false" />\n' for k, t in items)
+          (res / "xml/prefs_moto.xml").write_text(
+              '<androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              + rows + '</androidx.preference.PreferenceScreen>\n')
+          m = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          s = m.read_text()
+          assert "</application>" in s
+          m.write_text(s.replace("</application>",
+              '  <activity android:name="app.organicmaps.settings.MotoActivity" android:exported="false"\n'
+              '        android:label="@string/moto_menu" />\n  </application>', 1))
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
