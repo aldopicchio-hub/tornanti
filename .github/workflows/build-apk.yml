@@ -1780,6 +1780,291 @@ jobs:
               "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.fuel).setOnClickListener(v -> app.organicmaps.Poi.fuel(mActivity));")
           PY
 
+      - name: Gruppo di navigatori
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "GroupActivity.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.widget.*;
+          import java.io.*;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Scanner;
+          import org.json.*;
+
+          // Gruppi di navigatori: Firebase Authentication e Firestore via REST
+          public class GroupActivity extends Activity
+          {
+            private static final String KEY = "AIzaSyDcFpR3PMebTEf_thy2WWPDZAUiC_fxiIc";
+            private static final String AUTH = "https://identitytoolkit.googleapis.com/v1/accounts:";
+            private static final String DB =
+                "https://firestore.googleapis.com/v1/projects/tornanti-gruppi/databases/(default)/documents/";
+            private SharedPreferences prefs;
+            private LinearLayout box;
+
+            private interface Job { String run() throws Exception; }
+
+            @Override
+            protected void onCreate(Bundle state)
+            {
+              super.onCreate(state);
+              prefs = getSharedPreferences("gruppo", MODE_PRIVATE);
+              box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              box.setPadding(40, 80, 40, 40);
+              final ScrollView scroll = new ScrollView(this);
+              scroll.addView(box);
+              setContentView(scroll);
+              render();
+            }
+
+            private void button(String text, Runnable action)
+            {
+              final Button b = new Button(this);
+              b.setText(text);
+              b.setOnClickListener(v -> action.run());
+              box.addView(b);
+            }
+
+            private void render()
+            {
+              box.removeAllViews();
+              final String group = prefs.getString("group", "");
+              if (prefs.getString("refresh", "").isEmpty())
+              {
+                button("Entra come partecipante (solo soprannome)", this::anonymous);
+                button("Sono il proprietario: accedi", () -> email("signInWithPassword"));
+                button("Proprietario: crea account", () -> email("signUp"));
+              }
+              else if (group.isEmpty())
+              {
+                button("Crea un gruppo", () -> ask(new String[] {"Nome del gruppo", "Il tuo soprannome"}, v -> create(v[0], v[1])));
+                button("Entra con un invito", () -> ask(new String[] {"Codice invito", "Il tuo soprannome"}, v -> join(v[0], v[1])));
+                button("Esci dall'account", () -> { prefs.edit().clear().apply(); render(); });
+              }
+              else
+              {
+                final TextView info = new TextView(this);
+                info.setText("Codice del gruppo: " + group);
+                info.setTextIsSelectable(true);
+                box.addView(info);
+                button("Invia invito", () -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Entra nel mio gruppo Tornanti con il codice: " + group),
+                    "Invia invito")));
+                button("Controlla il mio stato", () -> run(() -> {
+                  final JSONObject f = call("GET", DB + "groups/" + group + "/members/" + uid(), null).getJSONObject("fields");
+                  return f.getJSONObject("approved").optBoolean("booleanValue") ? "Sei approvato" : "In attesa di approvazione";
+                }));
+                button("Membri e approvazioni (proprietario)", this::members);
+                button("Lascia questo gruppo su questo telefono", () -> { prefs.edit().remove("group").apply(); render(); });
+              }
+            }
+
+            private interface Values { void use(String[] v); }
+
+            private void ask(String[] labels, Values done)
+            {
+              final LinearLayout form = new LinearLayout(this);
+              form.setOrientation(LinearLayout.VERTICAL);
+              final EditText[] fields = new EditText[labels.length];
+              for (int i = 0; i < labels.length; ++i)
+              {
+                fields[i] = new EditText(this);
+                fields[i].setHint(labels[i]);
+                fields[i].setInputType(labels[i].equals("Password")
+                    ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
+                form.addView(fields[i]);
+              }
+              new AlertDialog.Builder(this).setView(form).setNegativeButton("Annulla", null)
+                  .setPositiveButton("OK", (d, w) -> {
+                    final String[] v = new String[labels.length];
+                    for (int i = 0; i < v.length; ++i)
+                    {
+                      v[i] = fields[i].getText().toString().trim();
+                      if (v[i].isEmpty())
+                        return;
+                    }
+                    done.use(v);
+                  }).show();
+            }
+
+            private void run(Job job)
+            {
+              new Thread(() -> {
+                String result;
+                try { result = job.run(); }
+                catch (Exception e) { result = "Errore: " + e.getMessage(); }
+                final String text = result;
+                runOnUiThread(() -> {
+                  Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                  render();
+                });
+              }).start();
+            }
+
+            private void save(String token, String refresh, String id)
+            {
+              prefs.edit().putString("token", token).putString("refresh", refresh).putString("uid", id)
+                  .putLong("until", System.currentTimeMillis() + 50 * 60000).apply();
+            }
+
+            private String uid() { return prefs.getString("uid", ""); }
+
+            private void anonymous()
+            {
+              run(() -> {
+                final JSONObject r = send("POST", AUTH + "signUp?key=" + KEY, new JSONObject().put("returnSecureToken", true), null);
+                save(r.getString("idToken"), r.getString("refreshToken"), r.getString("localId"));
+                return "Accesso effettuato";
+              });
+            }
+
+            private void email(String action)
+            {
+              ask(new String[] {"Email", "Password"}, v -> run(() -> {
+                final JSONObject r = send("POST", AUTH + action + "?key=" + KEY,
+                    new JSONObject().put("email", v[0]).put("password", v[1]).put("returnSecureToken", true), null);
+                save(r.getString("idToken"), r.getString("refreshToken"), r.getString("localId"));
+                return "Accesso effettuato";
+              }));
+            }
+
+            // Richiesta autenticata; il token dura un'ora e viene rinnovato
+            private JSONObject call(String method, String url, JSONObject body) throws Exception
+            {
+              if (System.currentTimeMillis() > prefs.getLong("until", 0))
+              {
+                final JSONObject r = send("POST", "https://securetoken.googleapis.com/v1/token?key=" + KEY,
+                    new JSONObject().put("grant_type", "refresh_token").put("refresh_token", prefs.getString("refresh", "")), null);
+                save(r.getString("id_token"), r.getString("refresh_token"), r.getString("user_id"));
+              }
+              return send(method, url, body, prefs.getString("token", ""));
+            }
+
+            private static JSONObject send(String method, String url, JSONObject body, String token) throws Exception
+            {
+              final HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+              h.setRequestMethod(method);
+              h.setConnectTimeout(15000);
+              h.setReadTimeout(15000);
+              if (token != null)
+                h.setRequestProperty("Authorization", "Bearer " + token);
+              if (body != null)
+              {
+                h.setDoOutput(true);
+                h.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = h.getOutputStream()) { out.write(body.toString().getBytes("UTF-8")); }
+              }
+              final int code = h.getResponseCode();
+              final InputStream stream = code < 400 ? h.getInputStream() : h.getErrorStream();
+              String text = "";
+              if (stream != null)
+                try (Scanner s = new Scanner(stream, "UTF-8")) { text = s.useDelimiter("\\\\A").hasNext() ? s.next() : ""; }
+              if (code >= 400)
+              {
+                final JSONObject error = text.startsWith("{") ? new JSONObject(text).optJSONObject("error") : null;
+                throw new IOException(error != null ? error.optString("message") : "codice " + code);
+              }
+              return text.isEmpty() ? new JSONObject() : new JSONObject(text);
+            }
+
+            private static JSONObject text(String v) throws JSONException { return new JSONObject().put("stringValue", v); }
+            private static JSONObject bool(boolean v) throws JSONException { return new JSONObject().put("booleanValue", v); }
+
+            private void addMe(String group, String nick, boolean approved) throws Exception
+            {
+              call("POST", DB + "groups/" + group + "/members?documentId=" + uid(),
+                  new JSONObject().put("fields", new JSONObject().put("name", text(nick)).put("approved", bool(approved))));
+              prefs.edit().putString("group", group).apply();
+            }
+
+            private void create(String name, String nick)
+            {
+              run(() -> {
+                final String path = call("POST", DB + "groups", new JSONObject().put("fields",
+                    new JSONObject().put("name", text(name)).put("owner", text(uid())))).getString("name");
+                addMe(path.substring(path.lastIndexOf('/') + 1), nick, true);
+                return "Gruppo creato";
+              });
+            }
+
+            private void join(String code, String nick)
+            {
+              if (!code.matches("[A-Za-z0-9]{10,40}"))
+              {
+                Toast.makeText(this, "Codice non valido", Toast.LENGTH_LONG).show();
+                return;
+              }
+              run(() -> {
+                addMe(code, nick, false);
+                return "Richiesta inviata: attendi l'approvazione";
+              });
+            }
+
+            private void members()
+            {
+              final String path = DB + "groups/" + prefs.getString("group", "") + "/members";
+              new Thread(() -> {
+                try
+                {
+                  final JSONArray all = call("GET", path + "?pageSize=100", null).optJSONArray("documents");
+                  final int n = all == null ? 0 : all.length();
+                  final String[] labels = new String[n];
+                  final String[] ids = new String[n];
+                  for (int i = 0; i < n; ++i)
+                  {
+                    final JSONObject f = all.getJSONObject(i).getJSONObject("fields");
+                    final String doc = all.getJSONObject(i).getString("name");
+                    ids[i] = doc.substring(doc.lastIndexOf('/') + 1);
+                    labels[i] = f.getJSONObject("name").optString("stringValue")
+                        + (f.getJSONObject("approved").optBoolean("booleanValue") ? " (approvato)" : " (da approvare)");
+                  }
+                  runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Tocca un membro")
+                      .setItems(labels, (d, i) -> new AlertDialog.Builder(this).setTitle(labels[i])
+                          .setPositiveButton("Approva", (a, w) -> run(() -> {
+                            call("PATCH", path + "/" + ids[i] + "?updateMask.fieldPaths=approved",
+                                new JSONObject().put("fields", new JSONObject().put("approved", bool(true))));
+                            return "Approvato";
+                          }))
+                          .setNegativeButton("Rimuovi", (a, w) -> run(() -> {
+                            call("DELETE", path + "/" + ids[i], null);
+                            return "Rimosso";
+                          }))
+                          .setNeutralButton("Annulla", null).show())
+                      .show());
+                }
+                catch (Exception e)
+                {
+                  runOnUiThread(() -> Toast.makeText(this, "Solo per proprietario o membri approvati: " + e.getMessage(),
+                      Toast.LENGTH_LONG).show());
+                }
+              }).start();
+            }
+          }
+          ''')
+          sub("android/app/src/main/AndroidManifest.xml", "</application>",
+              '  <activity android:name="app.organicmaps.GroupActivity" android:exported="false"\n'
+              '        android:theme="@android:style/Theme.DeviceDefault" />\n  </application>')
+          sub(app + "MwmActivity.java", "items.add(new MenuBottomSheetItem(R.string.moto_menu,",
+              "items.add(new MenuBottomSheetItem(R.string.menu_gruppo, R.drawable.ic_settings, -1,\n"
+              "          () -> startActivity(new android.content.Intent(this, GroupActivity.class))));\n"
+              "      items.add(new MenuBottomSheetItem(R.string.moto_menu,")
+          pathlib.Path("android/app/src/main/res/values/gruppo.xml").write_text(
+              '<resources><string name="menu_gruppo" translatable="false">Gruppo</string></resources>')
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
