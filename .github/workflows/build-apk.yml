@@ -1,4 +1,5 @@
-name: Compila APK
+
+  name: Compila APK
 
 on:
   workflow_dispatch:
@@ -15,6 +16,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: organicmaps/organicmaps
+          ref: 7af3aab267f6d413d1dcad3e5ee9209c3adcbe0a
           submodules: recursive
           fetch-depth: 200
 
@@ -1593,6 +1595,121 @@ jobs:
           # Il controllo autovelox disattivati non deve fermare meteo e traffico
           PY
 
+      - name: Simulazione e menu
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "Simulator.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.location.LocationHelper;
+          import app.organicmaps.sdk.routing.JunctionInfo;
+          import app.organicmaps.sdk.routing.RoutingController;
+
+          public final class Simulator
+          {
+            private static boolean running;
+
+            public static void toggle(Activity a)
+            {
+              final LocationHelper location = MwmApplication.from(a).getLocationHelper();
+              try
+              {
+                if (running)
+                {
+                  running = false;
+                  location.stopNavigationSimulation();
+                  say(a, "Simulazione fermata");
+                  return;
+                }
+                if (!RoutingController.get().isNavigating())
+                {
+                  say(a, "Crea un percorso, premi Avvia e poi scegli Simula");
+                  return;
+                }
+                final JunctionInfo[] points = Framework.nativeGetRouteJunctionPoints(50);
+                if (points == null || points.length == 0)
+                {
+                  say(a, "Nessun percorso da simulare");
+                  return;
+                }
+                location.startNavigationSimulation(points);
+                running = true;
+                say(a, "Simulazione avviata");
+              }
+              catch (IllegalStateException e)
+              {
+                running = false;
+                say(a, "Simulazione non attiva");
+              }
+            }
+
+            private static void say(Activity a, String text) { Toast.makeText(a, text, Toast.LENGTH_LONG).show(); }
+          }
+          ''')
+          # Via i pulsanti VELOX e POI dalla mappa
+          sub(app + "SpeedCams.java", "    buttons(a);\n", "")
+          # Voci nel menu principale
+          item = "      items.add(new MenuBottomSheetItem(R.string.%s, R.drawable.ic_settings, -1,\n          () -> %s));\n"
+          new = "".join(item % x for x in (("menu_velox", "SpeedCams.download(this)"), ("menu_poi", "Poi.show(this)"),
+                                            ("menu_sim", "Simulator.toggle(this)")))
+          sub(app + "MwmActivity.java", "items.add(new MenuBottomSheetItem(R.string.moto_menu,",
+              new.lstrip() + "      items.add(new MenuBottomSheetItem(R.string.moto_menu,")
+          pathlib.Path("android/app/src/main/res/values/moto_voci.xml").write_text('''<resources>
+            <string name="menu_velox" translatable="false">Autovelox</string>
+            <string name="menu_poi" translatable="false">Punti di interesse</string>
+            <string name="menu_sim" translatable="false">Simula percorso / ferma</string>
+          </resources>
+          ''')
+          PY
+
+      - name: Schermata iniziale blu
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          res = pathlib.Path("android/app/src/main/res")
+          (res / "values/moto_blu.xml").write_text('<resources><color name="moto_blu">#1457B8</color></resources>\n')
+          # Sfondo, barre di sistema e splash di Android 12+ in blu
+          t = res / "values/themes.xml"
+          s = t.read_text()
+          a = s.index('<style name="MwmTheme.Splash">')
+          b = s.index("</style>", a)
+          block = s[a:b]
+          assert "@color/bg_primary" in block
+          block = block.replace("@color/bg_primary", "@color/moto_blu")
+          t.write_text(s[:a] + block + s[b:])
+          # Scritte bianche
+          l = res / "layout/activity_splash.xml"
+          s, n = re.subn(r'(android:textAppearance="@style/MwmTextAppearance\.(?:Title\.Splash|Toolbar)")',
+                         r'\1\n        android:textColor="#FFFFFF"', l.read_text())
+          assert n == 2
+          l.write_text(s)
+          PY
+
+      - name: Molte piu curve
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          e = "libs/routing/edge_estimator.cpp"
+          # Penalita' molto piu' forte sulle strade dritte; serve piu' tortuosita' per evitarla
+          sub(e, "(meters / 1000.0) / 150.0", "(meters / 1000.0) / 220.0")
+          sub(e, "result *= 1.0 + 1.5 * level * (1.0 - curvy);",
+              "double const strength = level == 1 ? 1.5 : (level == 2 ? 4.0 : 10.0);\n    result *= 1.0 + strength * (1.0 - curvy) * (1.0 - curvy);")
+          sub("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java",
+              '{"Normale", "Curve", "Molte curve"}', '{"Normale", "Curve", "Molte curve", "Moltissime curve"}')
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -1637,5 +1754,3 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
-    
- 
