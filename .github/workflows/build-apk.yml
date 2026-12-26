@@ -2649,6 +2649,41 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Segnalino con nome
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub('#include "map/user_mark.hpp"\n', '#include "map/user_mark.hpp"\n#include "drape_frontend/visual_params.hpp"\n')
+          # Cerchio rosso piu' grande e nome sempre in primo piano
+          sub("  void SetName(std::string const & name) { m_name = name; }\n",
+          '''  void SetName(std::string const & name) { m_name = name; }
+            drape_ptr<SymbolNameZoomInfo> GetSymbolNames() const override { return nullptr; }
+            drape_ptr<ColoredSymbolZoomInfo> GetColoredSymbols() const override
+            {
+              auto const vs = static_cast<float>(df::VisualParams::Instance().GetVisualScale());
+              df::ColoredSymbolViewParams params;
+              params.m_color = dp::Color(224, 49, 49, 255);
+              params.m_outlineColor = dp::Color::White();
+              params.m_outlineWidth = 3.0f * vs;
+              params.m_radiusInPixels = 13.0f * vs;
+              auto circle = make_unique_dp<ColoredSymbolZoomInfo>();
+              circle->m_needOverlay = false;
+              circle->m_zoomInfo.insert(std::make_pair(1, params));
+              return circle;
+            }
+            bool HasTitlePriority() const override { return true; }
+            uint16_t GetPriority() const override { return static_cast<uint16_t>(Priority::RouteStart); }
+          ''')
+          sub("    decl.m_primaryTextFont.m_size = 28;\n", "    decl.m_primaryTextFont.m_size = 16;\n    decl.m_primaryOffset = m2::PointF(0.0f, 16.0f);\n")
+          p.write_text(s)
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -2693,4 +2728,3 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
-       
