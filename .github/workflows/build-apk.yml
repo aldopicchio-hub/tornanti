@@ -1,4 +1,4 @@
-   name: Compila APK
+name: Compila APK
 
 on:
   workflow_dispatch:
@@ -1707,6 +1707,78 @@ jobs:
               "double const strength = level == 1 ? 1.5 : (level == 2 ? 4.0 : 10.0);\n    result *= 1.0 + strength * (1.0 - curvy) * (1.0 - curvy);")
           sub("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java",
               '{"Normale", "Curve", "Molte curve"}', '{"Normale", "Curve", "Molte curve", "Moltissime curve"}')
+          PY
+
+      - name: Distributori in navigazione
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "Poi.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.search.SearchEngine;
+
+          public final class Poi
+          {
+            private static boolean fuelShown;
+
+            public static void show(Activity a)
+            {
+              final String[] names = {"Benzinai", "Ristoranti", "Alloggi", "Parcheggi", "Officine auto", "Officine moto",
+                  "Nascondi i segnaposto"};
+              final String[] queries = {"fuel ", "restaurant ", "hotel ", "parking ", "car repair ", "motorcycle repair "};
+              new AlertDialog.Builder(a)
+                  .setTitle("Mostra sulla mappa")
+                  .setItems(names, (d, i) -> {
+                    fuelShown = i == 0;
+                    if (i < queries.length)
+                      ((MwmActivity) a).showSearch(queries[i], "en", true);
+                    else
+                      SearchEngine.INSTANCE.cancel();
+                  })
+                  .show();
+            }
+
+            // Un tocco mostra i distributori, il secondo li nasconde
+            public static void fuel(Activity a)
+            {
+              fuelShown = !fuelShown;
+              if (fuelShown)
+                ((MwmActivity) a).showSearch("fuel ", "en", true);
+              else
+                SearchEngine.INSTANCE.cancel();
+              Toast.makeText(a, fuelShown ? "Distributori sulla mappa: allarga lo zoom per vederne di più"
+                  : "Distributori nascosti", Toast.LENGTH_SHORT).show();
+            }
+          }
+          ''')
+          x = pathlib.Path("android/app/src/main/res/layout/layout_nav_bottom.xml")
+          s = x.read_text()
+          i = s.rindex("<ImageButton", 0, s.index('@+id/settings"'))
+          s = s[:i] + '''<TextView
+                android:id="@+id/fuel"
+                android:layout_width="@dimen/nav_icon_size"
+                android:layout_height="@dimen/nav_icon_size"
+                android:layout_weight="0.2"
+                android:background="?selectableItemBackgroundBorderless"
+                android:contentDescription="@string/fuel_button"
+                android:gravity="center"
+                android:text="\u26fd"
+                android:textSize="24sp" />
+
+              ''' + s[i:]
+          x.write_text(s, encoding="utf-8")
+          pathlib.Path("android/app/src/main/res/values/fuel_button.xml").write_text(
+              '<resources><string name="fuel_button" translatable="false">Distributori</string></resources>')
+          sub(app + "widget/menu/NavMenu.java", "mSettings.setOnClickListener(v -> onSettingsClicked());",
+              "mSettings.setOnClickListener(v -> onSettingsClicked());\n    bottomFrame.findViewById(R.id.fuel).setOnClickListener(v -> app.organicmaps.Poi.fuel(mActivity));")
           PY
 
       - name: Archivio del codice modificato
