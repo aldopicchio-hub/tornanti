@@ -2039,4 +2039,1255 @@ jobs:
                             return "Approvato";
                           }))
                           .setNegativeButton("Rimuovi", (a, w) -> run(() -> {
-                            call("D
+                            call("DELETE", path + "/" + ids[i], null);
+                            return "Rimosso";
+                          }))
+                          .setNeutralButton("Annulla", null).show())
+                      .show());
+                }
+                catch (Exception e)
+                {
+                  runOnUiThread(() -> Toast.makeText(this, "Solo per proprietario o membri approvati: " + e.getMessage(),
+                      Toast.LENGTH_LONG).show());
+                }
+              }).start();
+            }
+          }
+          ''')
+          sub("android/app/src/main/AndroidManifest.xml", "</application>",
+              '  <activity android:name="app.organicmaps.GroupActivity" android:exported="false"\n'
+              '        android:theme="@android:style/Theme.DeviceDefault" />\n  </application>')
+          sub(app + "MwmActivity.java", "items.add(new MenuBottomSheetItem(R.string.moto_menu,",
+              "items.add(new MenuBottomSheetItem(R.string.menu_gruppo, R.drawable.ic_settings, -1,\n"
+              "          () -> startActivity(new android.content.Intent(this, GroupActivity.class))));\n"
+              "      items.add(new MenuBottomSheetItem(R.string.moto_menu,")
+          pathlib.Path("android/app/src/main/res/values/gruppo.xml").write_text(
+              '<resources><string name="menu_gruppo" translatable="false">Gruppo</string></resources>')
+          PY
+
+      - name: Tornanti Live
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          app = "android/app/src/main/java/app/organicmaps/"
+          sdk = "android/sdk/src/main/"
+          # Segnalini dei membri con soprannome
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include "map/user_mark.hpp"
+          namespace
+          {
+          class MemberMark : public DebugMarkPoint
+          {
+          public:
+            explicit MemberMark(m2::PointD const & pt) : DebugMarkPoint(pt) {}
+            void SetName(std::string const & name) { m_name = name; }
+            drape_ptr<TitlesInfo> GetTitleDecl() const override
+            {
+              auto titles = make_unique_dp<TitlesInfo>();
+              dp::TitleDecl decl;
+              decl.m_primaryText = m_name;
+              decl.m_primaryTextFont.m_color = dp::Color(20, 87, 184, 255);
+              decl.m_primaryTextFont.m_outlineColor = dp::Color(255, 255, 255, 255);
+              decl.m_primaryTextFont.m_size = 28;
+              decl.m_anchor = dp::Top;
+              titles->push_back(decl);
+              return titles;
+            }
+
+          private:
+            std::string m_name;
+          };
+          }  // namespace
+          extern "C" JNIEXPORT void Java_app_organicmaps_sdk_Framework_nativeShowMembers(
+              JNIEnv * env, jclass, jobjectArray names, jdoubleArray coords)
+          {
+            auto session = frm()->GetBookmarkManager().GetEditSession();
+            session.ClearGroup(UserMark::Type::DEBUG_MARK);
+            jsize const n = env->GetArrayLength(names);
+            jdouble * c = env->GetDoubleArrayElements(coords, nullptr);
+            for (jsize i = 0; i < n; ++i)
+            {
+              auto name = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+              char const * text = env->GetStringUTFChars(name, nullptr);
+              auto * mark = session.CreateUserMark<MemberMark>(mercator::FromLatLon(c[2 * i], c[2 * i + 1]));
+              mark->SetName(text);
+              env->ReleaseStringUTFChars(name, text);
+              env->DeleteLocalRef(name);
+            }
+            env->ReleaseDoubleArrayElements(coords, c, JNI_ABORT);
+            session.SetIsVisible(UserMark::Type::DEBUG_MARK, true);
+          }
+          ''')
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java", "public static native void nativeRerouteNow();",
+              "public static native void nativeRerouteNow();\n  public static native void nativeShowMembers(String[] names, double[] coords);")
+
+          g = app + "GroupActivity.java"
+          for old, new in (("private SharedPreferences prefs;", "static SharedPreferences prefs;"),
+                           ("private void save(", "private static void save("), ("private String uid()", "static String uid()"),
+                           ("private JSONObject call(", "static JSONObject call(")):
+              sub(g, old, new)
+          sub(g, '      button("Lascia questo gruppo', '''      button(prefs.getBoolean("live", false) ? "Tornanti Live: ATTIVO (tocca per disattivare)"
+                    : "Tornanti Live: spento (tocca per attivare)", () -> {
+                  final boolean on = !prefs.getBoolean("live", false);
+                  prefs.edit().putBoolean("live", on).apply();
+                  if (!on)
+                    run(() -> {
+                      call("DELETE", DB + "groups/" + group + "/positions/" + uid(), null);
+                      return "Non sei piu' visibile";
+                    });
+                  else
+                    render();
+                });
+                button("Cambia soprannome", () -> ask(new String[] {"Nuovo soprannome"}, v -> run(() -> {
+                  call("PATCH", DB + "groups/" + group + "/members/" + uid() + "?updateMask.fieldPaths=name",
+                      new JSONObject().put("fields", new JSONObject().put("name", text(v[0]))));
+                  return "Soprannome cambiato";
+                })));
+                button("Cancella gruppo (proprietario)", () -> new AlertDialog.Builder(this)
+                    .setTitle("Cancellare il gruppo per tutti?").setNegativeButton("No", null)
+                    .setPositiveButton("Cancella", (d, w) -> run(() -> {
+                      deleteGroup(group);
+                      return "Gruppo cancellato";
+                    })).show());
+                button("Lascia questo gruppo''')
+          sub(g, "  private interface Values", '''  private static void deleteGroup(String group) throws Exception
+            {
+              final String base = DB + "groups/" + group;
+              final JSONObject info = call("GET", base, null);
+              if (!info.getJSONObject("fields").getJSONObject("owner").optString("stringValue").equals(uid()))
+                throw new IOException("solo il proprietario");
+              final JSONArray all = call("GET", base + "/members?pageSize=300", null).optJSONArray("documents");
+              for (int i = 0; all != null && i < all.length(); ++i)
+              {
+                final String path = all.getJSONObject(i).getString("name");
+                final String id = path.substring(path.lastIndexOf('/') + 1);
+                call("DELETE", base + "/positions/" + id, null);
+                if (!id.equals(uid()))
+                  call("DELETE", base + "/members/" + id, null);
+              }
+              call("DELETE", base, null);
+              prefs.edit().remove("group").apply();
+            }
+
+            private interface Values''')
+          sub(g, 'call("DELETE", path + "/" + ids[i], null);',
+              'call("DELETE", DB + "groups/" + prefs.getString("group", "") + "/positions/" + ids[i], null);\n                  call("DELETE", path + "/" + ids[i], null);')
+
+          pathlib.Path(app + "Live.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.os.Handler;
+          import android.os.Looper;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.bookmarks.data.MapObject;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          import org.json.*;
+
+          // Posizioni del gruppo: ogni 30 secondi, solo con l'app aperta
+          public final class Live
+          {
+            private static final Handler ui = new Handler(Looper.getMainLooper());
+            private static final String ROOT = "projects/tornanti-gruppi/databases/(default)/documents";
+            private static Runnable tick;
+            private static boolean shown;
+
+            public static void start(Activity a)
+            {
+              stop();
+              GroupActivity.prefs = a.getSharedPreferences("gruppo", 0);
+              tick = new Runnable() {
+                @Override
+                public void run()
+                {
+                  step(a);
+                  ui.postDelayed(this, 30000);
+                }
+              };
+              ui.postDelayed(tick, 3000);
+            }
+
+            public static void stop()
+            {
+              if (tick != null)
+                ui.removeCallbacks(tick);
+              tick = null;
+            }
+
+            private static void step(Activity a)
+            {
+              final String group = GroupActivity.prefs.getString("group", "");
+              if (group.isEmpty() || !GroupActivity.prefs.getBoolean("live", false))
+              {
+                if (shown)
+                  Framework.nativeShowMembers(new String[0], new double[0]);
+                shown = false;
+                return;
+              }
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              final Runnable current = tick;
+              new Thread(() -> {
+                try
+                {
+                  final String api = "https://firestore.googleapis.com/v1/" + ROOT;
+                  final String base = "/groups/" + group;
+                  if (me != null)
+                  {
+                    final JSONObject fields = new JSONObject()
+                        .put("lat", new JSONObject().put("doubleValue", me.getLat()))
+                        .put("lon", new JSONObject().put("doubleValue", me.getLon()));
+                    final JSONObject write = new JSONObject()
+                        .put("update", new JSONObject().put("name", ROOT + base + "/positions/" + GroupActivity.uid()).put("fields", fields))
+                        .put("updateTransforms", new JSONArray().put(new JSONObject().put("fieldPath", "updated")
+                            .put("setToServerValue", "REQUEST_TIME")));
+                    GroupActivity.call("POST", api + ":commit", new JSONObject().put("writes", new JSONArray().put(write)));
+                  }
+                  final Map<String, String> nicks = new HashMap<>();
+                  final JSONArray members = GroupActivity.call("GET", api + base + "/members?pageSize=100", null).optJSONArray("documents");
+                  for (int i = 0; members != null && i < members.length(); ++i)
+                  {
+                    final JSONObject d = members.getJSONObject(i);
+                    nicks.put(id(d), d.getJSONObject("fields").getJSONObject("name").optString("stringValue"));
+                  }
+                  final SimpleDateFormat time = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+                  time.setTimeZone(TimeZone.getTimeZone("UTC"));
+                  final List<String> names = new ArrayList<>();
+                  final List<Double> points = new ArrayList<>();
+                  final JSONArray all = GroupActivity.call("GET", api + base + "/positions?pageSize=100", null).optJSONArray("documents");
+                  for (int i = 0; all != null && i < all.length(); ++i)
+                  {
+                    final JSONObject d = all.getJSONObject(i);
+                    final long age = System.currentTimeMillis() - time.parse(d.getString("updateTime").substring(0, 19)).getTime();
+                    if (id(d).equals(GroupActivity.uid()) || !nicks.containsKey(id(d)) || age > 5 * 60000)
+                      continue;
+                    final JSONObject f = d.getJSONObject("fields");
+                    names.add(nicks.get(id(d)));
+                    points.add(number(f.getJSONObject("lat")));
+                    points.add(number(f.getJSONObject("lon")));
+                  }
+                  ui.post(() -> {
+                    if (current != tick)
+                      return;
+                    final double[] coords = new double[points.size()];
+                    for (int i = 0; i < coords.length; ++i)
+                      coords[i] = points.get(i);
+                    Framework.nativeShowMembers(names.toArray(new String[0]), coords);
+                    shown = true;
+                  });
+                }
+                catch (Exception e) { android.util.Log.w("TornantiLive", e); }
+              }).start();
+            }
+
+            private static String id(JSONObject d) throws JSONException
+            {
+              final String path = d.getString("name");
+              return path.substring(path.lastIndexOf('/') + 1);
+            }
+
+            private static double number(JSONObject v)
+            {
+              return v.has("doubleValue") ? v.optDouble("doubleValue") : v.optDouble("integerValue");
+            }
+          }
+          ''')
+          m = app + "MwmActivity.java"
+          sub(m, "SpeedCams.start(this);", "SpeedCams.start(this);\n    Live.start(this);")
+          sub(m, "SpeedCams.stop(this);", "SpeedCams.stop(this);\n    Live.stop();")
+          # Simulazione: dal menu principale alle Impostazioni
+          sub(m, "      items.add(new MenuBottomSheetItem(R.string.menu_sim, R.drawable.ic_settings, -1,\n          () -> Simulator.toggle(this)));\n", "")
+          sub("android/app/src/main/res/xml/prefs_main.xml", "</androidx.preference.PreferenceScreen>",
+              '  <Preference android:key="moto_sim" android:title="@string/menu_sim" android:persistent="false" />\n</androidx.preference.PreferenceScreen>')
+          sub(app + "settings/SettingsPrefsFragment.java", "super.onViewCreated(view, savedInstanceState);", '''super.onViewCreated(view, savedInstanceState);
+              final androidx.preference.Preference sim = findPreference("moto_sim");
+              if (sim != null)
+                sim.setOnPreferenceClickListener(p -> {
+                  final android.app.Activity activity = requireActivity();
+                  activity.finish();
+                  app.organicmaps.Simulator.toggle(activity);
+                  return true;
+                });''')
+          PY
+
+      - name: Menu Moto senza doppioni
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub('"Scarica/aggiorna autovelox", ', '')
+          sub('"Cerca benzina, cibo, alloggi...", ', '')
+          # Le voci rimaste mantengono il loro numero interno
+          a = s.index('new String[] {"Giro ad anello"')
+          b = s.index("(d, i) -> {", a)
+          s = s[:b] + "(d, which) -> {\n          final int i = new int[] {0, 1, 2, 4, 5, 7, 8, 9}[which];" + s[b + len("(d, i) -> {"):]
+          p.write_text(s)
+          PY
+
+      - name: GPX del gruppo
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          g = pathlib.Path("android/app/src/main/java/app/organicmaps/GroupActivity.java")
+          s = g.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub('      button("Cambia soprannome"', '''      button("Carica GPX per il gruppo (proprietario)", () -> startActivityForResult(
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7));
+                button("Naviga la traccia del gruppo", this::followShared);
+                button("Cambia soprannome"''')
+          sub("  private interface Values", '''  @Override
+            protected void onActivityResult(int request, int result, Intent data)
+            {
+              super.onActivityResult(request, result, data);
+              if (request != 7 || result != RESULT_OK || data == null || data.getData() == null)
+                return;
+              final android.net.Uri uri = data.getData();
+              final String group = prefs.getString("group", "");
+              run(() -> {
+                final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                try (InputStream in = getContentResolver().openInputStream(uri))
+                {
+                  final byte[] buffer = new byte[8192];
+                  for (int n = in.read(buffer); n > 0; n = in.read(buffer))
+                  {
+                    bytes.write(buffer, 0, n);
+                    if (bytes.size() > 850000)
+                      return "File troppo grande (massimo circa 850 KB)";
+                  }
+                }
+                final String gpx = bytes.toString("UTF-8");
+                if (!gpx.contains("<gpx"))
+                  return "Non e' un file GPX";
+                call("PATCH", DB + "groups/" + group + "/tracks/current",
+                    new JSONObject().put("fields", new JSONObject().put("name", text("Traccia del gruppo")).put("gpx", text(gpx))));
+                return "Traccia condivisa con il gruppo";
+              });
+            }
+
+            private static java.util.Set<Long> trackIds()
+            {
+              final java.util.Set<Long> ids = new java.util.HashSet<>();
+              for (app.organicmaps.sdk.bookmarks.data.BookmarkCategory c :
+                  app.organicmaps.sdk.bookmarks.data.BookmarkManager.INSTANCE.getCategories())
+                for (int i = 0; i < c.getTracksCount(); ++i)
+                  ids.add(c.getTrackIdByPosition(i));
+              return ids;
+            }
+
+            private void followShared()
+            {
+              final String group = prefs.getString("group", "");
+              Toast.makeText(this, "Scarico la traccia...", Toast.LENGTH_SHORT).show();
+              new Thread(() -> {
+                try
+                {
+                  final JSONObject doc = call("GET", DB + "groups/" + group + "/tracks/current", null);
+                  final String version = group + doc.getString("updateTime");
+                  final String gpx = doc.getJSONObject("fields").getJSONObject("gpx").getString("stringValue");
+                  final File file = new File(getCacheDir(), "traccia-gruppo-" + System.currentTimeMillis() + ".gpx");
+                  try (OutputStream out = new FileOutputStream(file)) { out.write(gpx.getBytes("UTF-8")); }
+                  runOnUiThread(() -> {
+                    // Stessa versione gia' importata: non creare doppioni
+                    final long known = prefs.getLong("trackId", -1);
+                    if (version.equals(prefs.getString("trackVersion", "")) && trackIds().contains(known))
+                    {
+                      follow(known);
+                      return;
+                    }
+                    final java.util.Set<Long> before = trackIds();
+                    app.organicmaps.sdk.bookmarks.data.BookmarkManager.INSTANCE.loadBookmarksFile(file.getAbsolutePath(), true);
+                    waitForTrack(before, version, 20);
+                  });
+                }
+                catch (Exception e)
+                {
+                  runOnUiThread(() -> Toast.makeText(this, "Nessuna traccia o non sei approvato: " + e.getMessage(),
+                      Toast.LENGTH_LONG).show());
+                }
+              }).start();
+            }
+
+            private void waitForTrack(java.util.Set<Long> before, String version, int tries)
+            {
+              box.postDelayed(() -> {
+                for (Long id : trackIds())
+                  if (!before.contains(id))
+                  {
+                    prefs.edit().putLong("trackId", id).putString("trackVersion", version).apply();
+                    follow(id);
+                    return;
+                  }
+                if (tries > 0)
+                  waitForTrack(before, version, tries - 1);
+                else
+                  Toast.makeText(this, "Importazione non riuscita", Toast.LENGTH_LONG).show();
+              }, 500);
+            }
+
+            // Torna alla mappa e avvia la traccia senza ricalcoli
+            private void follow(long id)
+            {
+              final android.content.Context context = getApplicationContext();
+              finish();
+              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                final String result = app.organicmaps.sdk.routing.RoutingController.get().navigateTrack(id).name();
+                if (!"Ok".equals(result))
+                  Toast.makeText(context, "Traccia importata: toccala sulla mappa e premi navigazione", Toast.LENGTH_LONG).show();
+              }, 1000);
+            }
+
+            private interface Values''')
+          g.write_text(s)
+          PY
+
+      - name: Via il pulsante col logo
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/maplayer/MapButtonsController.java")
+          s = p.read_text()
+          old = "mButtonsMap.put(MapButtons.help, helpButton);"
+          assert old in s, "pulsante non trovato"
+          # Il pulsante col logo resta nascosto; aiuto e crediti restano nelle Impostazioni
+          p.write_text(s.replace(old, "helpButton.setVisibility(View.GONE);", 1))
+          PY
+
+      - name: Stile come Impostazioni
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          app = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          builder = "new com.google.android.material.dialog.MaterialAlertDialogBuilder("
+          # Tutte le finestre moto con lo stesso tema usato dall'app
+          for name in ("Poi.java", "SpeedCams.java", "RoadMenu.java", "Fuel.java", "GroupActivity.java",
+                       "maplayer/MapButtonsController.java"):
+              f = app / name
+              s, n = re.subn(r"new (?:android\.app\.)?AlertDialog\.Builder\(([^()]*(?:\(\))?)\)",
+                             lambda m: builder + m.group(1) + ", app.organicmaps.R.style.MwmTheme_AlertDialog)", f.read_text())
+              assert n, name
+              f.write_text(s)
+
+          # Pagina Gruppo come le Impostazioni: intestazione colorata e righe di elenco
+          g = app / "GroupActivity.java"
+          s = g.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub("public class GroupActivity extends Activity", "public class GroupActivity extends androidx.appcompat.app.AppCompatActivity")
+          sub("box.setPadding(40, 80, 40, 40);", "box.setFitsSystemWindows(true);")
+          sub('''    final Button b = new Button(this);
+              b.setText(text);''', '''    final TextView b = new TextView(this);
+              b.setText(text);
+              b.setTextAppearance(this, attr(android.R.attr.textAppearanceListItem));
+              b.setBackgroundResource(attr(android.R.attr.selectableItemBackground));
+              b.setPadding(48, 40, 48, 40);''')
+          sub("    box.removeAllViews();\n", '''    box.removeAllViews();
+              final TextView header = new TextView(this);
+              header.setText("Gruppo");
+              header.setTextSize(20);
+              header.setTextColor(0xFFFFFFFF);
+              header.setBackgroundColor(getResources().getColor(attr(androidx.appcompat.R.attr.colorPrimary)));
+              header.setPadding(48, 40, 48, 40);
+              box.addView(header);
+          ''')
+          sub("  private void render()", '''  private int attr(int id)
+            {
+              final android.util.TypedValue value = new android.util.TypedValue();
+              getTheme().resolveAttribute(id, value, true);
+              return value.resourceId;
+            }
+
+            private void render()''')
+          g.write_text(s)
+          m = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          s = m.read_text()
+          sub('android:name="app.organicmaps.GroupActivity" android:exported="false"\n        android:theme="@android:style/Theme.DeviceDefault"',
+              'android:name="app.organicmaps.GroupActivity" android:exported="false"\n        android:theme="@style/MwmTheme"')
+          m.write_text(s)
+          PY
+
+      - name: Menu Moto a pagina intera
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          app = pathlib.Path("android/app/src/main/java/app/organicmaps")
+          res = pathlib.Path("android/app/src/main/res")
+          f = app / "maplayer/MapButtonsController.java"
+          s = f.read_text()
+          start = s.index("  public static void showMotoMenu(")
+          a = s.index("[which];\n", start) + len("[which];\n")
+          b = s.rindex("        })\n        .show();\n  }\n}")
+          body = s[a:b]
+          # Il menu diventa una pagina; le azioni restano le stesse
+          f.write_text(s[:start] + '''  private static java.lang.ref.WeakReference<android.app.Activity> sMap;
+
+            public static void showMotoMenu(android.app.Activity activity)
+            {
+              sMap = new java.lang.ref.WeakReference<>(activity);
+              activity.startActivity(new android.content.Intent(activity, app.organicmaps.settings.MotoActivity.class));
+            }
+
+            // Esegue la voce scelta sulla mappa, dopo la chiusura della pagina
+            public static void runMoto(int i)
+            {
+              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                final android.app.Activity map = sMap == null ? null : sMap.get();
+                if (map != null && !map.isFinishing())
+                  motoAction(map, i);
+              }, 400);
+            }
+
+            private static void motoAction(android.app.Activity activity, int i)
+            {
+          ''' + body + "  }\n}\n")
+          pkg = app / "settings"
+          (pkg / "MotoActivity.java").write_text('''package app.organicmaps.settings;
+
+          import androidx.fragment.app.Fragment;
+          import app.organicmaps.R;
+          import app.organicmaps.base.BaseToolbarActivity;
+
+          public class MotoActivity extends BaseToolbarActivity
+          {
+            @Override
+            protected int getContentLayoutResId()
+            {
+              return R.layout.activity_settings;
+            }
+
+            @Override
+            protected Class<? extends Fragment> getFragmentClass()
+            {
+              return MotoFragment.class;
+            }
+          }
+          ''')
+          (pkg / "MotoFragment.java").write_text('''package app.organicmaps.settings;
+
+          import androidx.annotation.NonNull;
+          import androidx.preference.Preference;
+          import app.organicmaps.R;
+          import app.organicmaps.maplayer.MapButtonsController;
+
+          public class MotoFragment extends BaseXmlSettingsFragment
+          {
+            @Override
+            protected int getXmlResources()
+            {
+              return R.xml.prefs_moto;
+            }
+
+            @Override
+            public boolean onPreferenceTreeClick(@NonNull Preference preference)
+            {
+              requireActivity().finish();
+              MapButtonsController.runMoto(Integer.parseInt(preference.getKey()));
+              return true;
+            }
+          }
+          ''')
+          items = [(0, "Giro ad anello"), (1, "Scelta curve"), (2, "Segui traccia GPX"), (4, "Ricalcola ora"),
+                   (5, "Ricalcolo automatico / manuale"), (7, "Carburante e consumi"), (8, "Cartella GPX per Android Auto"),
+                   (9, "Meteo e traffico")]
+          rows = "".join(f'  <Preference android:key="{k}" android:title="{t}" android:persistent="false" />\n' for k, t in items)
+          (res / "xml/prefs_moto.xml").write_text(
+              '<androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              + rows + '</androidx.preference.PreferenceScreen>\n')
+          m = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          s = m.read_text()
+          assert "</application>" in s
+          m.write_text(s.replace("</application>",
+              '  <activity android:name="app.organicmaps.settings.MotoActivity" android:exported="false"\n'
+              '        android:label="@string/moto_menu" />\n  </application>', 1))
+          PY
+
+      - name: Invito al gruppo
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/GroupActivity.java")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          # Accetta anche l'intero messaggio di invito incollato
+          sub('if (!code.matches("[A-Za-z0-9]{10,40}"))',
+              'final java.util.regex.Matcher found = java.util.regex.Pattern.compile("[A-Za-z0-9]{20}").matcher(code);\n    if (!found.find())')
+          sub('''      addMe(code, nick, false);
+                return "Richiesta inviata: attendi l'approvazione";''', '''      final String id = found.group();
+                try
+                {
+                  addMe(id, nick, false);
+                }
+                catch (IOException e)
+                {
+                  final String why = String.valueOf(e.getMessage());
+                  if (why.contains("already exists"))
+                  {
+                    prefs.edit().putString("group", id).apply();
+                    return "Eri gia' iscritto: controlla il tuo stato";
+                  }
+                  if (why.contains("insufficient permissions"))
+                    return "Invito rifiutato: controlla il codice (maiuscole comprese) e che il gruppo esista";
+                  return "Errore: " + why;
+                }
+                return "Richiesta inviata: attendi l'approvazione";''')
+          p.write_text(s)
+          PY
+
+      - name: Segnalino con nome
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub('#include "map/user_mark.hpp"\n', '#include "map/user_mark.hpp"\n#include "drape_frontend/visual_params.hpp"\n')
+          # Cerchio rosso piu' grande e nome sempre in primo piano
+          sub("  void SetName(std::string const & name) { m_name = name; }\n",
+          '''  void SetName(std::string const & name) { m_name = name; }
+            drape_ptr<SymbolNameZoomInfo> GetSymbolNames() const override { return nullptr; }
+            drape_ptr<ColoredSymbolZoomInfo> GetColoredSymbols() const override
+            {
+              auto const vs = static_cast<float>(df::VisualParams::Instance().GetVisualScale());
+              df::ColoredSymbolViewParams params;
+              params.m_color = dp::Color(224, 49, 49, 255);
+              params.m_outlineColor = dp::Color::White();
+              params.m_outlineWidth = 3.0f * vs;
+              params.m_radiusInPixels = 13.0f * vs;
+              auto circle = make_unique_dp<ColoredSymbolZoomInfo>();
+              circle->m_needOverlay = false;
+              circle->m_zoomInfo.insert(std::make_pair(1, params));
+              return circle;
+            }
+            bool HasTitlePriority() const override { return true; }
+            uint16_t GetPriority() const override { return static_cast<uint16_t>(Priority::RouteStart); }
+          ''')
+          sub("    decl.m_primaryTextFont.m_size = 28;\n", "    decl.m_primaryTextFont.m_size = 16;\n    decl.m_primaryOffset = m2::PointF(0.0f, 16.0f);\n")
+          p.write_text(s)
+          PY
+
+      - name: Parcheggio moto
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new, count=1):
+              p = pathlib.Path(path); s = p.read_text()
+              assert s.count(old) >= 1, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, count))
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "Parking.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.bookmarks.data.MapObject;
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+          // Posizione della moto parcheggiata; i segnalini si disegnano insieme ai membri
+          public final class Parking
+          {
+            private static String[] names = new String[0];
+            private static double[] points = new double[0];
+
+            private static SharedPreferences prefs(Activity a) { return a.getSharedPreferences("parcheggio", 0); }
+
+            static void members(Activity a, String[] n, double[] p)
+            {
+              names = n;
+              points = p;
+              draw(a);
+            }
+
+            static void draw(Activity a)
+            {
+              final boolean parked = prefs(a).contains("lat");
+              final int count = names.length + (parked ? 1 : 0);
+              final String[] n = java.util.Arrays.copyOf(names, count);
+              final double[] p = java.util.Arrays.copyOf(points, count * 2);
+              if (parked)
+              {
+                n[count - 1] = "MOTO";
+                p[2 * count - 2] = Double.parseDouble(prefs(a).getString("lat", "0"));
+                p[2 * count - 1] = Double.parseDouble(prefs(a).getString("lon", "0"));
+              }
+              Framework.nativeShowMembers(n, p);
+            }
+
+            public static void show(Activity a)
+            {
+              if (!prefs(a).contains("lat"))
+              {
+                save(a);
+                return;
+              }
+              new MaterialAlertDialogBuilder(a, app.organicmaps.R.style.MwmTheme_AlertDialog)
+                  .setTitle("Parcheggio moto")
+                  .setItems(new String[] {"Mostra la moto", "Parcheggiata qui (aggiorna)", "Cancella parcheggio"}, (d, i) -> {
+                    if (i == 0)
+                    {
+                      draw(a);
+                      Framework.nativeSetViewportCenter(Double.parseDouble(prefs(a).getString("lat", "0")),
+                          Double.parseDouble(prefs(a).getString("lon", "0")), 17);
+                    }
+                    else if (i == 1)
+                      save(a);
+                    else
+                    {
+                      prefs(a).edit().clear().apply();
+                      draw(a);
+                    }
+                  })
+                  .show();
+            }
+
+            private static void save(Activity a)
+            {
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              if (me == null)
+              {
+                Toast.makeText(a, "Posizione non disponibile: attendi il GPS", Toast.LENGTH_LONG).show();
+                return;
+              }
+              prefs(a).edit().putString("lat", String.valueOf(me.getLat())).putString("lon", String.valueOf(me.getLon())).apply();
+              draw(a);
+              Toast.makeText(a, "Parcheggio salvato", Toast.LENGTH_LONG).show();
+            }
+          }
+          ''')
+          live = app + "Live.java"
+          sub(live, "Framework.nativeShowMembers(new String[0], new double[0]);", "Parking.members(a, new String[0], new double[0]);")
+          sub(live, "Framework.nativeShowMembers(names.toArray(new String[0]), coords);", "Parking.members(a, names.toArray(new String[0]), coords);")
+          sub(app + "MwmActivity.java", "Live.start(this);",
+              "Live.start(this);\n    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Parking.draw(this), 2500);")
+          sub(app + "maplayer/MapButtonsController.java", "if (i == 9)\n            app.organicmaps.RoadMenu.show(activity);",
+              "if (i == 10)\n            app.organicmaps.Parking.show(activity);\n          else if (i == 9)\n            app.organicmaps.RoadMenu.show(activity);")
+          sub("android/app/src/main/res/xml/prefs_moto.xml", "</androidx.preference.PreferenceScreen>",
+              '  <Preference android:key="10" android:title="Parcheggio moto" android:persistent="false" />\n</androidx.preference.PreferenceScreen>')
+          PY
+
+      - name: Nome sempre visibile
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          # Priorita' massima alla scritta, staccata dal cerchio e su una sola riga
+          sub("return static_cast<uint16_t>(Priority::RouteStart); }", "return 0xFFFF; }")
+          sub("decl.m_primaryOffset = m2::PointF(0.0f, 16.0f);", "decl.m_primaryOffset = m2::PointF(0.0f, 22.0f);\n    decl.m_forceNoWrap = true;")
+          p.write_text(s)
+          PY
+
+      - name: Colori e nickname
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          cpp = "android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp"
+          # Un colore per ogni segnalino, nello stesso ordine della legenda
+          sub(cpp, "  void SetName(std::string const & name) { m_name = name; }\n",
+              "  void SetName(std::string const & name) { m_name = name; }\n  void SetIndex(int i) { m_index = i; }\n")
+          sub(cpp, "params.m_color = dp::Color(224, 49, 49, 255);", '''static uint8_t const palette[8][3] = {{224, 49, 49}, {25, 113, 194}, {47, 158, 68}, {240, 140, 0},
+                                                    {156, 54, 181}, {12, 133, 153}, {214, 51, 108}, {73, 80, 87}};
+              auto const * rgb = palette[m_index % 8];
+              params.m_color = dp::Color(rgb[0], rgb[1], rgb[2], 255);''')
+          sub(cpp, "  std::string m_name;\n};", "  std::string m_name;\n  int m_index = 0;\n};")
+          sub(cpp, "mark->SetName(text);", "mark->SetName(text);\n    mark->SetIndex(i);")
+
+          j = "android/app/src/main/java/app/organicmaps/Parking.java"
+          sub(j, "Framework.nativeShowMembers(n, p);\n  }", '''Framework.nativeShowMembers(n, p);
+              legend(a, n, p);
+            }
+
+            private static final int[] COLORS = {0xFFE03131, 0xFF1971C2, 0xFF2F9E44, 0xFFF08C00,
+                0xFF9C36B5, 0xFF0C8599, 0xFFD6336C, 0xFF495057};
+
+            // Riquadro con colore, nickname e distanza; toccandolo si centra la mappa
+            private static void legend(Activity a, String[] n, double[] p)
+            {
+              final android.view.View content = a.findViewById(android.R.id.content);
+              android.widget.TextView box = (android.widget.TextView) content.findViewWithTag("legenda");
+              if (box == null)
+              {
+                box = new android.widget.TextView(a);
+                box.setTag("legenda");
+                box.setTextSize(17);
+                box.setTextColor(0xFF000000);
+                box.setBackgroundColor(0xE6FFFFFF);
+                box.setPadding(24, 16, 24, 16);
+                final android.widget.FrameLayout.LayoutParams where = new android.widget.FrameLayout.LayoutParams(-2, -2,
+                    android.view.Gravity.TOP | android.view.Gravity.END);
+                where.topMargin = 260;
+                a.addContentView(box, where);
+              }
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              final android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
+              final String[] rows = new String[n.length];
+              final float[] r = new float[1];
+              for (int i = 0; i < n.length; ++i)
+              {
+                rows[i] = n[i];
+                if (me != null)
+                {
+                  android.location.Location.distanceBetween(me.getLat(), me.getLon(), p[2 * i], p[2 * i + 1], r);
+                  rows[i] += r[0] < 1000 ? "  " + Math.round(r[0]) + " m" : String.format("  %.1f km", r[0] / 1000);
+                }
+                if (i > 0)
+                  text.append('\\n');
+                final int at = text.length();
+                text.append("\\u25cf ").append(rows[i]);
+                text.setSpan(new android.text.style.ForegroundColorSpan(COLORS[i % 8]), at, at + 1, 0);
+              }
+              box.setText(text);
+              box.setVisibility(n.length == 0 ? android.view.View.GONE : android.view.View.VISIBLE);
+              box.setOnClickListener(v -> new MaterialAlertDialogBuilder(a, app.organicmaps.R.style.MwmTheme_AlertDialog)
+                  .setTitle("Centra la mappa su")
+                  .setItems(rows, (d, i) -> Framework.nativeSetViewportCenter(p[2 * i], p[2 * i + 1], 16))
+                  .show());
+            }''')
+          PY
+
+      - name: Nomi sotto i pallini
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include <mutex>
+          extern "C" JNIEXPORT jfloatArray Java_app_organicmaps_sdk_Framework_nativeScreenPoints(
+              JNIEnv * env, jclass, jdoubleArray coords)
+          {
+            // Ultima vista della mappa, aggiornata a ogni spostamento
+            static std::mutex lock;
+            static ScreenBase view;
+            static bool ready = false;
+            static bool listening = false;
+            if (!listening)
+            {
+              listening = true;
+              frm()->SetViewportListener([](ScreenBase const & screen)
+              {
+                std::lock_guard<std::mutex> guard(lock);
+                view = screen;
+                ready = true;
+              });
+            }
+            std::lock_guard<std::mutex> guard(lock);
+            if (!ready)
+              return nullptr;
+            jsize const n = env->GetArrayLength(coords);
+            std::vector<jdouble> in(n);
+            env->GetDoubleArrayRegion(coords, 0, n, in.data());
+            std::vector<jfloat> out(n);
+            for (jsize i = 0; i + 1 < n; i += 2)
+            {
+              m2::PointD px = view.GtoP(mercator::FromLatLon(in[i], in[i + 1]));
+              if (view.isPerspective())
+                px = view.PtoP3d(px);
+              out[i] = static_cast<jfloat>(px.x);
+              out[i + 1] = static_cast<jfloat>(px.y);
+            }
+            jfloatArray result = env->NewFloatArray(n);
+            env->SetFloatArrayRegion(result, 0, n, out.data());
+            return result;
+          }
+          ''')
+          sub("android/sdk/src/main/java/app/organicmaps/sdk/Framework.java", "public static native void nativeRerouteNow();",
+              "public static native void nativeRerouteNow();\n  public static native float[] nativeScreenPoints(double[] coords);")
+          j = "android/app/src/main/java/app/organicmaps/Parking.java"
+          # Niente piu' riquadro in alto: nomi sotto i pallini
+          sub(j, "    legend(a, n, p);\n", "    labels(a, n, p);\n")
+          sub(j, "  private static final int[] COLORS", '''  private static android.widget.FrameLayout layer;
+            private static Runnable follow;
+
+            private static void labels(Activity a, String[] n, double[] p)
+            {
+              final android.view.ViewGroup content = a.findViewById(android.R.id.content);
+              if (layer != null && layer.getParent() != null)
+              {
+                layer.removeCallbacks(follow);
+                ((android.view.ViewGroup) layer.getParent()).removeView(layer);
+              }
+              layer = new android.widget.FrameLayout(a);
+              if (n.length == 0)
+                return;
+              final android.widget.TextView[] texts = new android.widget.TextView[n.length];
+              for (int i = 0; i < n.length; ++i)
+              {
+                texts[i] = new android.widget.TextView(a);
+                texts[i].setText(n[i]);
+                texts[i].setTextSize(15);
+                texts[i].setTextColor(COLORS[i % 8]);
+                texts[i].setTypeface(null, android.graphics.Typeface.BOLD);
+                texts[i].setShadowLayer(6, 0, 0, 0xFFFFFFFF);
+                texts[i].setVisibility(android.view.View.INVISIBLE);
+                layer.addView(texts[i], new android.widget.FrameLayout.LayoutParams(-2, -2));
+              }
+              content.addView(layer, new android.widget.FrameLayout.LayoutParams(-1, -1));
+              final android.widget.FrameLayout mine = layer;
+              final float dp = a.getResources().getDisplayMetrics().density;
+              follow = new Runnable() {
+                @Override
+                public void run()
+                {
+                  final float[] at = Framework.nativeScreenPoints(p);
+                  for (int i = 0; at != null && i < texts.length; ++i)
+                  {
+                    final float x = at[2 * i] - texts[i].getWidth() / 2f;
+                    final float y = at[2 * i + 1] + 12 * dp;
+                    // Nascosto nelle fasce con velocita', indicazioni e barra in basso
+                    final boolean visible = x > 0 && x < mine.getWidth() - texts[i].getWidth()
+                        && y > mine.getHeight() * 0.27f && y < mine.getHeight() * 0.80f;
+                    texts[i].setTranslationX(x);
+                    texts[i].setTranslationY(y);
+                    texts[i].setVisibility(visible ? android.view.View.VISIBLE : android.view.View.INVISIBLE);
+                  }
+                  mine.postDelayed(this, 60);
+                }
+              };
+              layer.post(follow);
+            }
+
+            private static final int[] COLORS''')
+          PY
+
+      - name: Roadbook
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new, count=1):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, count))
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include "routing/route.hpp"
+          // Prima riga: "percorsi|mancanti" in metri; poi una riga per svolta: "metri|tipo|uscita|strada"
+          extern "C" JNIEXPORT jobjectArray Java_app_organicmaps_sdk_Framework_nativeRoadbook(JNIEnv * env, jclass)
+          {
+            std::vector<std::string> rows;
+            auto const & session = frm()->GetRoutingManager().RoutingSession();
+            auto const * route = session.IsActive() ? session.GetRoute() : nullptr;
+            if (route != nullptr && route->IsValid())
+            {
+              auto const & segments = route->GetRouteSegments();
+              double const total = segments.back().GetDistFromBeginningMeters();
+              double const left = route->GetCurrentDistanceToEndMeters();
+              double const done = total - left;
+              rows.push_back(std::to_string(static_cast<int>(done)) + "|" + std::to_string(static_cast<int>(left)));
+              for (size_t i = 0; i < segments.size() && rows.size() < 40; ++i)
+              {
+                auto const & turn = segments[i].GetTurn();
+                using D = routing::turns::CarDirection;
+                double const at = segments[i].GetDistFromBeginningMeters();
+                if (at < done || turn.m_turn == D::None || turn.m_turn == D::GoStraight || turn.m_turn == D::StayOnRoundAbout
+                    || turn.m_turn == D::LeaveRoundAbout)
+                  continue;
+                auto const & road = segments[std::min(i + 1, segments.size() - 1)].GetRoadNameInfo();
+                std::string const name = road.m_ref.empty() ? road.m_name : road.m_ref + " " + road.m_name;
+                rows.push_back(std::to_string(static_cast<int>(at)) + "|" + std::to_string(static_cast<int>(turn.m_turn)) + "|"
+                               + std::to_string(turn.m_exitNum) + "|" + name);
+              }
+            }
+            jobjectArray result = env->NewObjectArray(rows.size(), env->FindClass("java/lang/String"), nullptr);
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+              jstring text = env->NewStringUTF(rows[i].c_str());
+              env->SetObjectArrayElement(result, i, text);
+              env->DeleteLocalRef(text);
+            }
+            return result;
+          }
+          ''')
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java", "public static native void nativeRerouteNow();",
+              "public static native void nativeRerouteNow();\n  public static native String[] nativeRoadbook();")
+          a = sdk + "java/app/organicmaps/sdk/SpeedAlerts.java"
+          sub(a, "for (SpeedAlerts s : active)", "lastText = text;\n          lastAt = System.currentTimeMillis();\n          for (SpeedAlerts s : active)", 2)
+          sub(a, "  public interface Screen", '''  private static String lastText = "";
+            private static long lastAt;
+
+            // Ultimo avviso (autovelox, meteo, traffico) se recente
+            public static String recent() { return System.currentTimeMillis() - lastAt < 20000 ? lastText : ""; }
+
+            public static synchronized List<double[]> cameras() { return new ArrayList<>(cams); }
+
+            public interface Screen''')
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "Roadbook.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.location.Location;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.SpeedAlerts;
+          import app.organicmaps.sdk.routing.JunctionInfo;
+          import java.util.*;
+
+          // Roadbook sopra la mappa: prossime svolte, autovelox sul percorso e avvisi
+          public final class Roadbook
+          {
+            private static final Handler ui = new Handler(Looper.getMainLooper());
+            private static Runnable tick;
+            private static TextView box;
+            private static final List<Integer> cameras = new ArrayList<>();
+            private static long camerasAt;
+
+            private static final String[] ARROWS = {"", "\\u2191", "\\u21b1", "\\u2b0e", "\\u2197", "\\u21b0", "\\u2b10", "\\u2196",
+                "\\u21b6", "\\u21b7", "\\u21bb", "", "", "", "\\u2691", "\\u2196 uscita", "\\u2197 uscita"};
+
+            public static void refresh(Activity a)
+            {
+              stop();
+              if (!androidx.preference.PreferenceManager.getDefaultSharedPreferences(a).getBoolean("11", false))
+                return;
+              box = new TextView(a);
+              box.setTextSize(18);
+              box.setTextColor(0xFF000000);
+              box.setBackgroundColor(0xF2FFF8E1);
+              box.setPadding(24, 16, 24, 16);
+              final float dp = a.getResources().getDisplayMetrics().density;
+              final FrameLayout.LayoutParams where = new FrameLayout.LayoutParams(
+                  (int) (a.getResources().getDisplayMetrics().widthPixels * 0.72f), -2,
+                  android.view.Gravity.BOTTOM | android.view.Gravity.START);
+              where.bottomMargin = (int) (130 * dp);
+              a.addContentView(box, where);
+              camerasAt = 0;
+              tick = new Runnable() {
+                @Override
+                public void run()
+                {
+                  draw();
+                  ui.postDelayed(this, 1000);
+                }
+              };
+              ui.post(tick);
+            }
+
+            public static void stop()
+            {
+              if (tick != null)
+                ui.removeCallbacks(tick);
+              tick = null;
+              if (box != null && box.getParent() != null)
+                ((android.view.ViewGroup) box.getParent()).removeView(box);
+              box = null;
+            }
+
+            private static String meters(int m)
+            {
+              return m < 1000 ? (m / 10 * 10) + " m" : String.format("%.1f km", m / 1000f);
+            }
+
+            // Distanza dall'inizio del percorso degli autovelox entro 30 m dal tracciato
+            private static void findCameras()
+            {
+              cameras.clear();
+              final JunctionInfo[] route = Framework.nativeGetRouteJunctionPoints(40);
+              final List<double[]> all = SpeedAlerts.cameras();
+              if (route == null || route.length < 2)
+                return;
+              final float[] r = new float[1];
+              double along = 0;
+              final Set<double[]> seen = new HashSet<>();
+              for (int i = 0; i < route.length; ++i)
+              {
+                if (i > 0)
+                {
+                  Location.distanceBetween(route[i - 1].mLat, route[i - 1].mLon, route[i].mLat, route[i].mLon, r);
+                  along += r[0];
+                }
+                for (double[] c : all)
+                {
+                  if (Math.abs(c[0] - route[i].mLat) > 0.0004 || Math.abs(c[1] - route[i].mLon) > 0.0006 || !seen.add(c))
+                    continue;
+                  cameras.add((int) along);
+                }
+              }
+            }
+
+            private static void draw()
+            {
+              final String[] rows = Framework.nativeRoadbook();
+              final String alert = SpeedAlerts.recent();
+              if (rows.length == 0)
+              {
+                box.setText("ROADBOOK\\nCrea un percorso e premi Avvia" + (alert.isEmpty() ? "" : "\\n\\u26a0 " + alert));
+                return;
+              }
+              if (System.currentTimeMillis() - camerasAt > 30000)
+              {
+                camerasAt = System.currentTimeMillis();
+                findCameras();
+              }
+              final String[] head = rows[0].split("\\\\|");
+              final int done = Integer.parseInt(head[0]);
+              final StringBuilder text = new StringBuilder("Percorsi " + meters(done) + "  Mancano " + meters(Integer.parseInt(head[1])));
+              if (!alert.isEmpty())
+                text.append("\\n\\u26a0 ").append(alert.toUpperCase(Locale.ITALY));
+              for (int at : cameras)
+                if (at > done)
+                {
+                  text.append("\\n\\ud83d\\udcf7 AUTOVELOX tra ").append(meters(at - done));
+                  break;
+                }
+              int previous = done;
+              for (int i = 1; i < rows.length && i <= 4; ++i)
+              {
+                final String[] f = rows[i].split("\\\\|", 4);
+                final int at = Integer.parseInt(f[0]);
+                final int type = Integer.parseInt(f[1]);
+                final String arrow = type < ARROWS.length ? ARROWS[type] : "";
+                text.append("\\n\\n").append(arrow).append(type == 10 ? " rotonda, uscita " + f[2] : "")
+                    .append("  tra ").append(meters(at - done)).append("  (+").append(meters(at - previous)).append(")");
+                if (f.length > 3 && !f[3].isEmpty())
+                  text.append("\\n").append(f[3]);
+                previous = at;
+              }
+              box.setText(text);
+            }
+          }
+          ''')
+          m = app + "MwmActivity.java"
+          sub(m, "Live.start(this);", "Live.start(this);\n    Roadbook.refresh(this);")
+          sub(m, "Live.stop();", "Live.stop();\n    Roadbook.stop();")
+          sub(app + "maplayer/MapButtonsController.java", "if (i == 10)\n", "if (i == 11)\n            app.organicmaps.Roadbook.refresh(activity);\n          else if (i == 10)\n")
+          sub("android/app/src/main/res/xml/prefs_moto.xml", "</androidx.preference.PreferenceScreen>",
+              '  <CheckBoxPreference android:key="11" android:title="Roadbook sulla mappa" android:defaultValue="false" />\n</androidx.preference.PreferenceScreen>')
+          PY
+
+      - name: Roadbook a schermo intero
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/Roadbook.java")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub("  private static TextView box;\n", "  private static TextView box;\n  private static TextView reopen;\n  private static boolean hidden;\n")
+          # Schermo intero: un tocco lo chiude, il pulsante ROADBOOK lo riapre
+          a = s.index("    box.setTextSize(18);")
+          b = s.index("    camerasAt = 0;", a)
+          s = s[:a] + '''    box.setTextSize(26);
+              box.setTextColor(0xFF000000);
+              box.setTypeface(null, android.graphics.Typeface.BOLD);
+              box.setBackgroundColor(0xFFFFF8E1);
+              final float dp = a.getResources().getDisplayMetrics().density;
+              box.setPadding((int) (20 * dp), (int) (48 * dp), (int) (20 * dp), (int) (24 * dp));
+              box.setVisibility(android.view.View.GONE);
+              a.addContentView(box, new FrameLayout.LayoutParams(-1, -1));
+              reopen = new TextView(a);
+              reopen.setText("ROADBOOK");
+              reopen.setTextSize(16);
+              reopen.setTextColor(0xFFFFFFFF);
+              reopen.setBackgroundColor(0xFF1457B8);
+              reopen.setPadding((int) (16 * dp), (int) (12 * dp), (int) (16 * dp), (int) (12 * dp));
+              reopen.setVisibility(android.view.View.GONE);
+              final FrameLayout.LayoutParams where = new FrameLayout.LayoutParams(-2, -2,
+                  android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+              where.bottomMargin = (int) (130 * dp);
+              a.addContentView(reopen, where);
+              hidden = false;
+              box.setOnClickListener(v -> {
+                hidden = true;
+                draw();
+              });
+              reopen.setOnClickListener(v -> {
+                hidden = false;
+                draw();
+              });
+          ''' + s[b:]
+          sub("    box = null;\n", "    box = null;\n    if (reopen != null && reopen.getParent() != null)\n      ((android.view.ViewGroup) reopen.getParent()).removeView(reopen);\n    reopen = null;\n")
+          a = s.index("    if (rows.length == 0)\n")
+          b = s.index("    if (System.currentTimeMillis() - camerasAt", a)
+          s = s[:a] + '''    // Senza percorso la mappa resta libera
+              box.setVisibility(rows.length == 0 || hidden ? android.view.View.GONE : android.view.View.VISIBLE);
+              reopen.setVisibility(rows.length > 0 && hidden ? android.view.View.VISIBLE : android.view.View.GONE);
+              if (rows.length == 0)
+              {
+                hidden = false;
+                return;
+              }
+          ''' + s[b:]
+          sub("    box.setText(text);\n", '    text.append("\\n\\nTocca per vedere la mappa");\n    box.setText(text);\n')
+          p.write_text(s)
+          PY
+
+      - name: Archivio del codice modificato
+        run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codice-sorgente
+          path: ${{ runner.temp }}/tornanti-sorgente.tar.gz
+          retention-days: 90
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Installa ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Lascia la firma al passaggio successivo
+        run: echo "android.buildTypes.release.signingConfig = null" >> android/app/build.gradle
+
+      - name: Compila release (solo arm64)
+        working-directory: android
+        run: ./gradlew assembleFdroidRelease -Parm64 -x :app:checkFdroidReleaseApkPermissions
+
+      - name: Firma l'APK
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          test -n "$KEYSTORE" -a -n "$KEYSTORE_PASS" || { echo "error: mancano i Secrets"; exit 1; }
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/k.p12"
+          APK=$(find android -path '*outputs/apk*' -iname '*release*.apk' | head -1)
+          test -n "$APK" || { echo "error: APK release non trovato"; exit 1; }
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$TOOLS/zipalign" -f -P 16 4 "$APK" allineato.apk
+          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/k.p12" --ks-pass env:KEYSTORE_PASS --out Tornanti-release.apk allineato.apk
+          "$TOOLS/apksigner" verify Tornanti-release.apk
+
+      - name: Salva l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-moto-release
+          path: Tornanti-release.apk
+          if-no-files-found: error
