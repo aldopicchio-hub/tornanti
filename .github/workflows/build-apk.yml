@@ -2684,6 +2684,122 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Parcheggio moto
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new, count=1):
+              p = pathlib.Path(path); s = p.read_text()
+              assert s.count(old) >= 1, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, count))
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "Parking.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.bookmarks.data.MapObject;
+          import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+          // Posizione della moto parcheggiata; i segnalini si disegnano insieme ai membri
+          public final class Parking
+          {
+            private static String[] names = new String[0];
+            private static double[] points = new double[0];
+
+            private static SharedPreferences prefs(Activity a) { return a.getSharedPreferences("parcheggio", 0); }
+
+            static void members(Activity a, String[] n, double[] p)
+            {
+              names = n;
+              points = p;
+              draw(a);
+            }
+
+            static void draw(Activity a)
+            {
+              final boolean parked = prefs(a).contains("lat");
+              final int count = names.length + (parked ? 1 : 0);
+              final String[] n = java.util.Arrays.copyOf(names, count);
+              final double[] p = java.util.Arrays.copyOf(points, count * 2);
+              if (parked)
+              {
+                n[count - 1] = "MOTO";
+                p[2 * count - 2] = Double.parseDouble(prefs(a).getString("lat", "0"));
+                p[2 * count - 1] = Double.parseDouble(prefs(a).getString("lon", "0"));
+              }
+              Framework.nativeShowMembers(n, p);
+            }
+
+            public static void show(Activity a)
+            {
+              if (!prefs(a).contains("lat"))
+              {
+                save(a);
+                return;
+              }
+              new MaterialAlertDialogBuilder(a, app.organicmaps.R.style.MwmTheme_AlertDialog)
+                  .setTitle("Parcheggio moto")
+                  .setItems(new String[] {"Mostra la moto", "Parcheggiata qui (aggiorna)", "Cancella parcheggio"}, (d, i) -> {
+                    if (i == 0)
+                    {
+                      draw(a);
+                      Framework.nativeSetViewportCenter(Double.parseDouble(prefs(a).getString("lat", "0")),
+                          Double.parseDouble(prefs(a).getString("lon", "0")), 17);
+                    }
+                    else if (i == 1)
+                      save(a);
+                    else
+                    {
+                      prefs(a).edit().clear().apply();
+                      draw(a);
+                    }
+                  })
+                  .show();
+            }
+
+            private static void save(Activity a)
+            {
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              if (me == null)
+              {
+                Toast.makeText(a, "Posizione non disponibile: attendi il GPS", Toast.LENGTH_LONG).show();
+                return;
+              }
+              prefs(a).edit().putString("lat", String.valueOf(me.getLat())).putString("lon", String.valueOf(me.getLon())).apply();
+              draw(a);
+              Toast.makeText(a, "Parcheggio salvato", Toast.LENGTH_LONG).show();
+            }
+          }
+          ''')
+          live = app + "Live.java"
+          sub(live, "Framework.nativeShowMembers(new String[0], new double[0]);", "Parking.members(a, new String[0], new double[0]);")
+          sub(live, "Framework.nativeShowMembers(names.toArray(new String[0]), coords);", "Parking.members(a, names.toArray(new String[0]), coords);")
+          sub(app + "MwmActivity.java", "Live.start(this);",
+              "Live.start(this);\n    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Parking.draw(this), 2500);")
+          sub(app + "maplayer/MapButtonsController.java", "if (i == 9)\n            app.organicmaps.RoadMenu.show(activity);",
+              "if (i == 10)\n            app.organicmaps.Parking.show(activity);\n          else if (i == 9)\n            app.organicmaps.RoadMenu.show(activity);")
+          sub("android/app/src/main/res/xml/prefs_moto.xml", "</androidx.preference.PreferenceScreen>",
+              '  <Preference android:key="10" android:title="Parcheggio moto" android:persistent="false" />\n</androidx.preference.PreferenceScreen>')
+          PY
+
+      - name: Nome sempre visibile
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          # Priorita' massima alla scritta, staccata dal cerchio e su una sola riga
+          sub("return static_cast<uint16_t>(Priority::RouteStart); }", "return 0xFFFF; }")
+          sub("decl.m_primaryOffset = m2::PointF(0.0f, 16.0f);", "decl.m_primaryOffset = m2::PointF(0.0f, 22.0f);\n    decl.m_forceNoWrap = true;")
+          p.write_text(s)
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -2728,3 +2844,4 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
+    
