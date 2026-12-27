@@ -3247,6 +3247,72 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Roadbook un passo alla volta
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/java/app/organicmaps/Roadbook.java")
+          s = p.read_text()
+          def sub(old, new):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, 1)
+          sub("  private static boolean hidden;\n", "  private static boolean hidden;\n  private static int current = -1;\n")
+          sub("ui.postDelayed(this, 1000);", "ui.postDelayed(this, 500);")
+          sub("    box.setTextSize(26);\n", "    box.setTextSize(30);\n    box.setGravity(android.view.Gravity.CENTER);\n    current = -1;\n")
+          a = s.index("    final String[] head = rows[0]")
+          b = s.index("    box.setText(text);", a)
+          s = s[:a] + '''    final String[] head = rows[0].split("\\\\|");
+              final int done = Integer.parseInt(head[0]);
+              final android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
+              if (rows.length < 2)
+                add(text, "\\u2691\\n", 4f, 0xFF000000, "Arrivo tra " + meters(Integer.parseInt(head[1])));
+              else
+              {
+                // Solo la prossima svolta; quando e' superata compare la successiva
+                final String[] f = rows[1].split("\\\\|", 4);
+                final int at = Integer.parseInt(f[0]);
+                final int type = Integer.parseInt(f[1]);
+                if (at != current)
+                {
+                  // Nuova indicazione: il roadbook ricompare anche se era stato chiuso
+                  current = at;
+                  hidden = false;
+                  box.setVisibility(android.view.View.VISIBLE);
+                  reopen.setVisibility(android.view.View.GONE);
+                }
+                final int left = Math.max(0, at - done);
+                add(text, (type < ARROWS.length ? ARROWS[type] : "") + "\\n", 5f, 0xFF000000, "");
+                add(text, (left < 1000 ? (left < 100 ? left / 5 * 5 : left / 10 * 10) + " m" : meters(left)) + "\\n", 2.4f,
+                    left < 100 ? 0xFFC92A2A : 0xFF1457B8, "");
+                if (type == 10)
+                  add(text, "ROTONDA: uscita " + f[2] + "\\n", 1.1f, 0xFF000000, "");
+                if (f.length > 3)
+                  add(text, f[3], 1f, 0xFF000000, "");
+              }
+              for (int at : cameras)
+                if (at > done && at - done < 1000)
+                {
+                  add(text, "\\n\\nAUTOVELOX tra " + (at - done) / 10 * 10 + " m", 1f, 0xFFC92A2A, "");
+                  break;
+                }
+              if (!alert.isEmpty())
+                add(text, "\\n\\n\\u26a0 " + alert, 0.8f, 0xFFC92A2A, "");
+              add(text, "\\n\\nTocca per vedere la mappa", 0.5f, 0xFF666666, "");
+          ''' + s[b:]
+          sub("  private static void draw()", '''  private static void add(android.text.SpannableStringBuilder to, String text, float size, int color, String after)
+            {
+              final int start = to.length();
+              to.append(text);
+              to.setSpan(new android.text.style.RelativeSizeSpan(size), start, to.length(), 0);
+              to.setSpan(new android.text.style.ForegroundColorSpan(color), start, to.length(), 0);
+              to.append(after);
+            }
+
+            private static void draw()''')
+          p.write_text(s)
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
