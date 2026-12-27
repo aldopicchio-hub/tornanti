@@ -2872,6 +2872,114 @@ jobs:
             }''')
           PY
 
+      - name: Nomi sotto i pallini
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          p = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          #include <mutex>
+          extern "C" JNIEXPORT jfloatArray Java_app_organicmaps_sdk_Framework_nativeScreenPoints(
+              JNIEnv * env, jclass, jdoubleArray coords)
+          {
+            // Ultima vista della mappa, aggiornata a ogni spostamento
+            static std::mutex lock;
+            static ScreenBase view;
+            static bool ready = false;
+            static bool listening = false;
+            if (!listening)
+            {
+              listening = true;
+              frm()->SetViewportListener([](ScreenBase const & screen)
+              {
+                std::lock_guard<std::mutex> guard(lock);
+                view = screen;
+                ready = true;
+              });
+            }
+            std::lock_guard<std::mutex> guard(lock);
+            if (!ready)
+              return nullptr;
+            jsize const n = env->GetArrayLength(coords);
+            std::vector<jdouble> in(n);
+            env->GetDoubleArrayRegion(coords, 0, n, in.data());
+            std::vector<jfloat> out(n);
+            for (jsize i = 0; i + 1 < n; i += 2)
+            {
+              m2::PointD px = view.GtoP(mercator::FromLatLon(in[i], in[i + 1]));
+              if (view.isPerspective())
+                px = view.PtoP3d(px);
+              out[i] = static_cast<jfloat>(px.x);
+              out[i + 1] = static_cast<jfloat>(px.y);
+            }
+            jfloatArray result = env->NewFloatArray(n);
+            env->SetFloatArrayRegion(result, 0, n, out.data());
+            return result;
+          }
+          ''')
+          sub("android/sdk/src/main/java/app/organicmaps/sdk/Framework.java", "public static native void nativeRerouteNow();",
+              "public static native void nativeRerouteNow();\n  public static native float[] nativeScreenPoints(double[] coords);")
+          j = "android/app/src/main/java/app/organicmaps/Parking.java"
+          # Niente piu' riquadro in alto: nomi sotto i pallini
+          sub(j, "    legend(a, n, p);\n", "    labels(a, n, p);\n")
+          sub(j, "  private static final int[] COLORS", '''  private static android.widget.FrameLayout layer;
+            private static Runnable follow;
+
+            private static void labels(Activity a, String[] n, double[] p)
+            {
+              final android.view.ViewGroup content = a.findViewById(android.R.id.content);
+              if (layer != null && layer.getParent() != null)
+              {
+                layer.removeCallbacks(follow);
+                ((android.view.ViewGroup) layer.getParent()).removeView(layer);
+              }
+              layer = new android.widget.FrameLayout(a);
+              if (n.length == 0)
+                return;
+              final android.widget.TextView[] texts = new android.widget.TextView[n.length];
+              for (int i = 0; i < n.length; ++i)
+              {
+                texts[i] = new android.widget.TextView(a);
+                texts[i].setText(n[i]);
+                texts[i].setTextSize(15);
+                texts[i].setTextColor(COLORS[i % 8]);
+                texts[i].setTypeface(null, android.graphics.Typeface.BOLD);
+                texts[i].setShadowLayer(6, 0, 0, 0xFFFFFFFF);
+                texts[i].setVisibility(android.view.View.INVISIBLE);
+                layer.addView(texts[i], new android.widget.FrameLayout.LayoutParams(-2, -2));
+              }
+              content.addView(layer, new android.widget.FrameLayout.LayoutParams(-1, -1));
+              final android.widget.FrameLayout mine = layer;
+              final float dp = a.getResources().getDisplayMetrics().density;
+              follow = new Runnable() {
+                @Override
+                public void run()
+                {
+                  final float[] at = Framework.nativeScreenPoints(p);
+                  for (int i = 0; at != null && i < texts.length; ++i)
+                  {
+                    final float x = at[2 * i] - texts[i].getWidth() / 2f;
+                    final float y = at[2 * i + 1] + 12 * dp;
+                    // Nascosto nelle fasce con velocita', indicazioni e barra in basso
+                    final boolean visible = x > 0 && x < mine.getWidth() - texts[i].getWidth()
+                        && y > mine.getHeight() * 0.27f && y < mine.getHeight() * 0.80f;
+                    texts[i].setTranslationX(x);
+                    texts[i].setTranslationY(y);
+                    texts[i].setVisibility(visible ? android.view.View.VISIBLE : android.view.View.INVISIBLE);
+                  }
+                  mine.postDelayed(this, 60);
+                }
+              };
+              layer.post(follow);
+            }
+
+            private static final int[] COLORS''')
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
