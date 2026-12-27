@@ -2800,6 +2800,78 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Colori e nickname
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          cpp = "android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp"
+          # Un colore per ogni segnalino, nello stesso ordine della legenda
+          sub(cpp, "  void SetName(std::string const & name) { m_name = name; }\n",
+              "  void SetName(std::string const & name) { m_name = name; }\n  void SetIndex(int i) { m_index = i; }\n")
+          sub(cpp, "params.m_color = dp::Color(224, 49, 49, 255);", '''static uint8_t const palette[8][3] = {{224, 49, 49}, {25, 113, 194}, {47, 158, 68}, {240, 140, 0},
+                                                    {156, 54, 181}, {12, 133, 153}, {214, 51, 108}, {73, 80, 87}};
+              auto const * rgb = palette[m_index % 8];
+              params.m_color = dp::Color(rgb[0], rgb[1], rgb[2], 255);''')
+          sub(cpp, "  std::string m_name;\n};", "  std::string m_name;\n  int m_index = 0;\n};")
+          sub(cpp, "mark->SetName(text);", "mark->SetName(text);\n    mark->SetIndex(i);")
+
+          j = "android/app/src/main/java/app/organicmaps/Parking.java"
+          sub(j, "Framework.nativeShowMembers(n, p);\n  }", '''Framework.nativeShowMembers(n, p);
+              legend(a, n, p);
+            }
+
+            private static final int[] COLORS = {0xFFE03131, 0xFF1971C2, 0xFF2F9E44, 0xFFF08C00,
+                0xFF9C36B5, 0xFF0C8599, 0xFFD6336C, 0xFF495057};
+
+            // Riquadro con colore, nickname e distanza; toccandolo si centra la mappa
+            private static void legend(Activity a, String[] n, double[] p)
+            {
+              final android.view.View content = a.findViewById(android.R.id.content);
+              android.widget.TextView box = (android.widget.TextView) content.findViewWithTag("legenda");
+              if (box == null)
+              {
+                box = new android.widget.TextView(a);
+                box.setTag("legenda");
+                box.setTextSize(17);
+                box.setTextColor(0xFF000000);
+                box.setBackgroundColor(0xE6FFFFFF);
+                box.setPadding(24, 16, 24, 16);
+                final android.widget.FrameLayout.LayoutParams where = new android.widget.FrameLayout.LayoutParams(-2, -2,
+                    android.view.Gravity.TOP | android.view.Gravity.END);
+                where.topMargin = 260;
+                a.addContentView(box, where);
+              }
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              final android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
+              final String[] rows = new String[n.length];
+              final float[] r = new float[1];
+              for (int i = 0; i < n.length; ++i)
+              {
+                rows[i] = n[i];
+                if (me != null)
+                {
+                  android.location.Location.distanceBetween(me.getLat(), me.getLon(), p[2 * i], p[2 * i + 1], r);
+                  rows[i] += r[0] < 1000 ? "  " + Math.round(r[0]) + " m" : String.format("  %.1f km", r[0] / 1000);
+                }
+                if (i > 0)
+                  text.append('\\n');
+                final int at = text.length();
+                text.append("\\u25cf ").append(rows[i]);
+                text.setSpan(new android.text.style.ForegroundColorSpan(COLORS[i % 8]), at, at + 1, 0);
+              }
+              box.setText(text);
+              box.setVisibility(n.length == 0 ? android.view.View.GONE : android.view.View.VISIBLE);
+              box.setOnClickListener(v -> new MaterialAlertDialogBuilder(a, app.organicmaps.R.style.MwmTheme_AlertDialog)
+                  .setTitle("Centra la mappa su")
+                  .setItems(rows, (d, i) -> Framework.nativeSetViewportCenter(p[2 * i], p[2 * i + 1], 16))
+                  .show());
+            }''')
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
@@ -2844,4 +2916,3 @@ jobs:
           name: apk-moto-release
           path: Tornanti-release.apk
           if-no-files-found: error
-    
