@@ -133,7 +133,7 @@ jobs:
               final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
           PY
 
-         - name: Pulsante Naviga Traccia (seconda alternativa)
+            - name: Pulsante Naviga Traccia (seconda alternativa)
         run: |
           python3 - <<'PY'
           import pathlib
