@@ -254,9 +254,9 @@ jobs:
                     if (i == 0)
                     {
                       final int[] km = {50, 100, 150, 200, 300};
-             new android.app.AlertDialog.Builder(activity)
-            .setTitle("Lunghezza indicativa")
-            .setItems(new String[] {"50 km", "100 km", "150 km", "200 km", "300 km"}, (e, k) -> startLoop(activity, km[k]))
+                      new android.app.AlertDialog.Builder(activity)
+                          .setTitle("Lunghezza indicativa")
+                          .setItems(new String[] {"50 km", "100 km", "150 km", "200 km", "300 km"}, (e, k) -> startLoop(activity, km[k]))
                           .show();
                     }
                     else if (i == 1)
