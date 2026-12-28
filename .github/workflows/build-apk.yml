@@ -160,7 +160,8 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-          # 3) Binding del pulsante fuori dallo switch
+                   # 3) Binding del pulsante: usa view.post() per eseguire il binding
+          #    quando la view è pronta, senza dipendere da onViewCreated/onStart/onResume.
           if "bindNearestTrackButton" not in s:
               binding = '''
             private void bindNearestTrackButton()
@@ -172,20 +173,18 @@ jobs:
               if (btn != null)
                 btn.setOnClickListener(v -> onNavigateFromNearestClicked());
             }
+
+            @Override
+            public void onViewCreated(@NonNull android.view.View view, @Nullable android.os.Bundle savedInstanceState)
+            {
+              super.onViewCreated(view, savedInstanceState);
+              view.post(this::bindNearestTrackButton);
+            }
             '''
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
 
-              for anchor in ("public void onViewCreated(", "public void onStart(", "public void onResume("):
-                  idx = s.find(anchor)
-                  if idx != -1:
-                      brace = s.find("{", idx)
-                      if brace != -1:
-                          s = s[:brace+1] + "\n    bindNearestTrackButton();\n" + s[brace+1:]
-                          break
-
           ctrl.write_text(s)
-
           # 4) Pulsante nel layout: sotto lo slider, sopra i pulsanti esistenti
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
