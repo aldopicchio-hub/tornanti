@@ -28,23 +28,19 @@ jobs:
               p.write_text(s.replace(old, new, 1))
 
           c = "libs/routing_common/car_model_coefs.hpp"
-          # Meno autostrade e superstrade (cambia il peso, non il tempo stimato)
           sub(c, "SpeedFactor{0.95 /* weight */, 0.93 /* eta */}", "SpeedFactor{0.55, 0.93}")
           sub(c, "HighwayMotorwayLink, InOutCityFactor(0.75)", "HighwayMotorwayLink, InOutCityFactor(SpeedFactor{0.45, 0.75})")
           sub(c, "HighwayTrunk, InOutCityFactor(0.90)", "HighwayTrunk, InOutCityFactor(SpeedFactor{0.65, 0.90})")
           sub(c, "HighwayTrunkLink, InOutCityFactor(0.80)", "HighwayTrunkLink, InOutCityFactor(SpeedFactor{0.55, 0.80})")
 
-          # Evita sterrati e asfalto rovinato
           m = "libs/routing_common/car_model.cpp"
           sub(m, '"paved_bad"}, {0.6, 0.7}', '"paved_bad"}, {0.45, 0.7}')
           sub(m, '"unpaved_good"}, {0.4, 0.7}', '"unpaved_good"}, {0.15, 0.7}')
           sub(m, '"unpaved_bad"}, {0.2, 0.3}', '"unpaved_bad"}, {0.05, 0.3}')
 
-          # Schermo sempre acceso di default
           sub("android/sdk/src/main/java/app/organicmaps/sdk/util/Config.java",
               "getBool(KEY_MISC_KEEP_SCREEN_ON, false)", "getBool(KEY_MISC_KEEP_SCREEN_ON, true)")
 
-          # Nome, identificativo e icona propri
           sub("android/build.gradle", "appId = 'app.organicmaps'", "appId = 'app.tornanti'")
           for v in ("main", "debug"):
               p = pathlib.Path(f"android/libs/branding/src/{v}/res/values/donottranslate.xml")
@@ -63,17 +59,26 @@ jobs:
           print("Modifiche moto applicate")
           PY
 
+      # ▼▼▼ STEP CORRETTO ▼▼▼
       - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
-          def sub(path, old, new):
+          def sub(path, old, new, required=True):
               p = pathlib.Path(path); s = p.read_text()
-              assert old in s, f"non trovato in {path}: {old}"
+              if old not in s:
+                  if required:
+                      raise SystemExit(f"NON TROVATO in {path}: {old[:80]}")
+                  return False
               p.write_text(s.replace(old, new, 1))
+              return True
+
           sdk = "android/sdk/src/main/"
-          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
-          p.write_text(p.read_text() + '''
+
+          # 1. C++: cerca il punto più vicino sulla traccia
+          fw = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          if "nativeNearestTrackPoint" not in fw.read_text():
+              fw.write_text(fw.read_text() + '''
           #include "map/track.hpp"
           extern "C" JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeNearestTrackPoint(
               JNIEnv * env, jclass, jlong trackId, jdouble lat, jdouble lon)
@@ -85,88 +90,43 @@ jobs:
             double best = 1e12, along = 0, bestAlong = 0;
             m2::PointD nearest;
             for (auto const & line : track->GetData().m_geometry.m_lines)
-            {
               for (size_t i = 0; i < line.size(); ++i)
               {
                 auto const pt = line[i].GetPoint();
-                if (i > 0)
-                  along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
+                if (i > 0) along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
                 double const d = mercator::DistanceOnEarth(me, pt);
-                if (d < best)
-                {
-                  best = d;
-                  bestAlong = along;
-                  nearest = pt;
-                }
+                if (d < best) { best = d; bestAlong = along; nearest = pt; }
               }
-            }
             if (best >= 1e12)
               return nullptr;
             auto const ll = mercator::ToLatLon(nearest);
-            jdouble const values[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
-            jdoubleArray result = env->NewDoubleArray(4);
-            env->SetDoubleArrayRegion(result, 0, 4, values);
-            return result;
+            jdouble const v[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
+            jdoubleArray r = env->NewDoubleArray(4);
+            env->SetDoubleArrayRegion(r, 0, 4, v);
+            return r;
           }
           ''')
+
+          # 2. Java: dichiara il metodo nativo
           sub(sdk + "java/app/organicmaps/sdk/Framework.java",
               "public static native int nativeNavigateTrack(long trackId);",
-              "public static native int nativeNavigateTrack(long trackId);\n  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);")
-          sub("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java",
-              "    final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());",
-              '''    final long id = ((Track) mMapObject).getTrackId();
-              final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
-              if (me != null)
-              {
-                final double[] near = Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
-                if (near != null && near[2] > 150)
-                {
-                  android.widget.Toast.makeText(requireContext(),
-                      String.format("Raggiungi la traccia (salti %.1f km). All'arrivo tocca la traccia e avviala.", near[3] / 1000),
-                      android.widget.Toast.LENGTH_LONG).show();
-                  final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
-                  Framework.nativeDeactivatePopup();
-                  RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
-                  return;
-                }
-              }
-              final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
-          PY
+              "public static native int nativeNavigateTrack(long trackId);\n"
+              "  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);",
+              required=False)
 
-            - name: Pulsante Naviga Traccia (seconda alternativa)
-        run: |
-          python3 - <<'PY'
-          import pathlib
-          def sub(path, old, new):
-              p = pathlib.Path(path); s = p.read_text()
-              assert old in s, f"non trovato in {path}: {old}"
-              p.write_text(s.replace(old, new, 1))
-
-          # 1. Aggiungi il secondo pulsante nel layout, subito sotto "NAVIGA TRACCIA"
-          layout = "android/app/src/main/res/layout/placepage_track_fragment.xml"
-          s = pathlib.Path(layout).read_text()
-
-          # Trova il pulsante esistente "NAVIGA TRACCIA" (cerca l'id o il testo)
-          # Il pulsante esistente ha id "@+id/navigate_track_button" o simile
-          # e testo "@string/navigate_track" o "NAVIGA TRACCIA"
-          old_button_end = None
-          for marker in ['android:id="@+id/navigate_track_button"',
-                         'android:text="@string/navigate_track"',
-                         'android:text="NAVIGA TRACCIA"']:
-              idx = s.find(marker)
+          # 3. UI: nuovo pulsante nel layout sotto "NAVIGA TRACCIA"
+          layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
+          s = layout.read_text()
+          if "navigate_track_from_nearest_button" not in s:
+              idx = s.find('@+id/navigate_track_button')
+              if idx == -1:
+                  idx = s.find('NAVIGA TRACCIA')
+              end = -1
               if idx != -1:
-                  # trova la fine del tag </Button> o "/>"
-                  end = s.find("/>", idx)
-                  if end == -1:
-                      end = s.find("</Button>", idx)
-                      if end != -1:
-                          end += len("</Button>")
+                  end = s.find('</Button>', idx)
                   if end != -1:
-                      old_button_end = end
-                      break
-
-          new_button = '''
-
+                      end += len('</Button>')
+              btn = '''
               <Button
                   android:id="@+id/navigate_track_from_nearest_button"
                   android:layout_width="match_parent"
@@ -175,88 +135,63 @@ jobs:
                   android:layout_marginTop="8dp"
                   android:text="Naviga dall'inizio (o raggiungi la traccia)"
                   android:textAllCaps="false"
-                  android:textSize="16sp"
-                  android:backgroundTint="?attr/colorPrimary"
-                  android:textColor="?attr/colorOnPrimary" />
-          '''
+                  android:textSize="16sp" />
+              '''
+              if end != -1:
+                  s = s[:end] + btn + s[end:]
+              else:
+                  s = s.replace("</LinearLayout>", btn + "</LinearLayout>")
+              layout.write_text(s)
 
-          if old_button_end is not None:
-              s = s[:old_button_end] + new_button + s[old_button_end:]
-          else:
-              # fallback: inserisci prima della chiusura del layout
-              s = s.replace("</LinearLayout>", new_button + "</LinearLayout>")
-          pathlib.Path(layout).write_text(s)
+          # 4. Controller: nuovo metodo + collegamento pulsante
+          ctrl = pathlib.Path("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java")
+          s = ctrl.read_text()
 
-          # 2. Collega il nuovo pulsante nel controller
-          ctrl = "android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java"
-          sub(ctrl,
-              "    final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());",
-              '''    // Pulsante esistente: comportamento originale (dallo slider)
-              final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());''')
+          if "onNavigateFromNearestClicked" not in s:
+              method = '''
+            private void onNavigateFromNearestClicked()
+            {
+              final long id = ((Track) mMapObject).getTrackId();
+              final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
+              if (me == null)
+              {
+                android.widget.Toast.makeText(requireContext(), "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
+                return;
+              }
+              final double[] near = app.organicmaps.sdk.Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
+              if (near == null)
+              {
+                android.widget.Toast.makeText(requireContext(), "Traccia non valida", android.widget.Toast.LENGTH_LONG).show();
+                return;
+              }
+              if (near[2] > 100)
+              {
+                final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
+                app.organicmaps.sdk.Framework.nativeDeactivatePopup();
+                RoutingController.get().prepare(me, target, Router.Vehicle);
+                android.widget.Toast.makeText(requireContext(),
+                    String.format("Raggiungi la traccia (%.0f m). All'arrivo tocca di nuovo e premi Inizia.", near[2]),
+                    android.widget.Toast.LENGTH_LONG).show();
+                return;
+              }
+              RoutingController.get().navigateTrack(id);
+            }
+            '''
+              pos = s.rfind("}")
+              s = s[:pos] + method + s[pos:]
+              ctrl.write_text(s)
 
-          # 3. Aggiungi il listener per il nuovo pulsante
-          # Cerca il punto in cui vengono collegati i pulsanti nel controller
-          s = pathlib.Path(ctrl).read_text()
+          # 5. Collega il pulsante: trova dove viene impostato l'id navigate_track_button
+          s = ctrl.read_text()
           if "navigate_track_from_nearest_button" not in s:
-              # Aggiungi il findViewById e setOnClickListener
-              # Cerca un punto adatto: dopo l'inizializzazione dei pulsanti
-              s = s.replace("mTrackNavigate = ",
-                  "final android.view.View nearestBtn = root.findViewById(R.id.navigate_track_from_nearest_button);\n"
-                  "    if (nearestBtn != null)\n"
-                  "      nearestBtn.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
-                  "    mTrackNavigate = ")
-              pathlib.Path(ctrl).write_text(s)
-
-          # 4. Aggiungi il metodo onNavigateFromNearestClicked
-          sub(ctrl,
-              "  @Override\n  public void onTrackNavigateClicked()",
-              '''  @Override
-          public void onTrackNavigateClicked()
-          {
-            // comportamento originale: naviga dal punto selezionato con lo slider
-            final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());
-            // ... (logica esistente)
-          }
-
-          private void onNavigateFromNearestClicked()
-          {
-            final long id = ((Track) mMapObject).getTrackId();
-            final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
-            if (me == null)
-            {
-              android.widget.Toast.makeText(requireContext(), "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
-              return;
-            }
-            final double[] near = app.organicmaps.sdk.Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
-            if (near == null)
-            {
-              android.widget.Toast.makeText(requireContext(), "Traccia non valida", android.widget.Toast.LENGTH_LONG).show();
-              return;
-            }
-            final double dist = near[2];
-            if (dist > 100)
-            {
-              // Fuori traccia (>100m): percorso di avvicinamento
-              final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
-              app.organicmaps.sdk.Framework.nativeDeactivatePopup();
-              RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
-              android.widget.Toast.makeText(requireContext(),
-                  String.format("Raggiungi la traccia (%.0f m). All'arrivo tocca di nuovo e premi Inizia.", dist),
-                  android.widget.Toast.LENGTH_LONG).show();
-              return;
-            }
-            // Vicino (<=100m): avvia direttamente la navigazione dall'inizio della traccia
-            android.widget.Toast.makeText(requireContext(),
-                String.format("Sei sulla traccia (%.0f m). Navigo tutta la traccia dall'inizio.", dist),
-                android.widget.Toast.LENGTH_SHORT).show();
-            final FollowTrackResult result = RoutingController.get().navigateTrack(id);
-            if (result != FollowTrackResult.Ok)
-              android.widget.Toast.makeText(requireContext(), "Errore: " + result.name(), android.widget.Toast.LENGTH_LONG).show();
-          }
-
-          @Override
-          public void onTrackNavigateClicked_OLD()''')
+              needle = "navigate_track_button"
+              pos = s.find(needle)
+              if pos != -1:
+                  eol = s.find("\n", pos)
+                  s = s[:eol] + "\n      root.findViewById(R.id.navigate_track_from_nearest_button).setOnClickListener(v -> onNavigateFromNearestClicked());" + s[eol:]
+                  ctrl.write_text(s)
           PY
+      # ▲▲▲ FINE STEP CORRETTO ▲▲▲
 
       - name: Giro ad anello
         run: |
@@ -286,7 +221,6 @@ jobs:
                 android.widget.Toast.makeText(context, "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
                 return;
               }
-              // Cerchio che passa per la posizione attuale, in una direzione casuale.
               final double radius = km / 8.2;
               final double heading = Math.random() * 2 * Math.PI;
               final double kmPerLon = 111.0 * Math.cos(Math.toRadians(me.getLat()));
@@ -313,7 +247,7 @@ jobs:
           p.write_text(s)
           PY
 
-      - name: Curve e menu moto
+          - name: Curve e menu moto
         run: |
           python3 - <<'PY'
           import pathlib
