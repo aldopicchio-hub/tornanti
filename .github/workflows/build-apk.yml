@@ -59,7 +59,7 @@ jobs:
           print("Modifiche moto applicate")
           PY
 
-         - name: Raggiungi la traccia
+             - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
@@ -75,10 +75,10 @@ jobs:
           ctrl = pathlib.Path("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java")
           s = ctrl.read_text()
 
-          # 1) Soglia 150 -> 100
+          # 1) Soglia 150 -> 100 nel metodo esistente
           s = s.replace("if (near != null && near[2] > 150)", "if (near != null && near[2] > 100)")
 
-          # 2) Nuovo metodo onNavigateFromNearestClicked (se manca)
+          # 2) Nuovo metodo onNavigateFromNearestClicked
           if "onNavigateFromNearestClicked" not in s:
               method = '''
             private void onNavigateFromNearestClicked()
@@ -121,30 +121,32 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-          # 3) Listener: NON usare find("onTrackNavigateClicked") (può essere in uno switch).
-          #    Inserisci prima di "return root;" oppure alla fine di onCreateView.
+          # 3) Collega il pulsante: usa requireView().post(...) per eseguire il binding
+          #    appena la view è pronta, senza toccare lo switch.
           if "navigate_track_from_nearest_button" not in s:
-              needle = "return root;"
-              pos = s.find(needle)
-              if pos != -1:
-                  listener = (
-                      "    View rootView = requireView();\n"
-                      "    View nb = rootView.findViewById(R.id.navigate_track_from_nearest_button);\n"
-                      "    if (nb != null)\n"
-                      "      nb.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
-                  )
-                  s = s[:pos] + listener + s[pos:]
-              else:
-                  # fallback: inserisci alla fine della classe (prima dell'ultima })
-                  listener = (
-                      "\n  private void bindNearestTrackButton() {\n"
-                      "    View nb = requireView().findViewById(R.id.navigate_track_from_nearest_button);\n"
-                      "    if (nb != null)\n"
-                      "      nb.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
-                      "  }\n"
-                  )
-                  pos = s.rfind("}")
-                  s = s[:pos] + listener + s[pos:]
+              binding = '''
+            private void bindNearestTrackButton()
+            {
+              final android.view.View root = getView();
+              if (root == null)
+                return;
+              final android.view.View btn = root.findViewById(R.id.navigate_track_from_nearest_button);
+              if (btn != null)
+                btn.setOnClickListener(v -> onNavigateFromNearestClicked());
+            }
+            '''
+              pos = s.rfind("}")
+              s = s[:pos] + binding + s[pos:]
+
+              # Chiama bindNearestTrackButton() in onViewCreated / onStart / onResume
+              # Cerchiamo un metodo adatto e inseriamo la chiamata all'inizio.
+              for anchor in ("public void onViewCreated(", "public void onStart(", "public void onResume("):
+                  idx = s.find(anchor)
+                  if idx != -1:
+                      brace = s.find("{", idx)
+                      if brace != -1:
+                          s = s[:brace+1] + "\n    bindNearestTrackButton();\n" + s[brace+1:]
+                          break
 
           ctrl.write_text(s)
 
@@ -152,10 +154,13 @@ jobs:
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
           if "navigate_track_from_nearest_button" not in ls:
+              # Inserisci prima della barra PlacePageButtons o del primo ImageButton/LinearLayout
+              # della barra inferiore
               markers = [
+                  '@+id/place_page_buttons', '@+id/track_buttons', '@+id/buttons',
                   '@+id/track_part_from', '@+id/track_save', '@+id/track_route_from',
-                  '@+id/track_route_to', '@+id/track_navigate', '@+id/track_remove',
-                  '@+id/track_delete', '@+id/delete', '@+id/save',
+                  '@+id/track_route_to', '@+id/track_remove', '@+id/track_delete',
+                  '@+id/delete', '@+id/save',
               ]
               insert_at = -1
               for m in markers:
