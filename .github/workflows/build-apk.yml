@@ -75,7 +75,7 @@ jobs:
           ctrl = pathlib.Path("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java")
           s = ctrl.read_text()
 
-          # 1) Soglia 150 -> 100 nel metodo esistente
+          # 1) Soglia 150 -> 100
           s = s.replace("if (near != null && near[2] > 150)", "if (near != null && near[2] > 100)")
 
           # 2) Nuovo metodo onNavigateFromNearestClicked
@@ -121,9 +121,8 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-          # 3) Collega il pulsante: usa requireView().post(...) per eseguire il binding
-          #    appena la view è pronta, senza toccare lo switch.
-          if "navigate_track_from_nearest_button" not in s:
+          # 3) Binding del pulsante fuori dallo switch
+          if "bindNearestTrackButton" not in s:
               binding = '''
             private void bindNearestTrackButton()
             {
@@ -138,8 +137,6 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
 
-              # Chiama bindNearestTrackButton() in onViewCreated / onStart / onResume
-              # Cerchiamo un metodo adatto e inseriamo la chiamata all'inizio.
               for anchor in ("public void onViewCreated(", "public void onStart(", "public void onResume("):
                   idx = s.find(anchor)
                   if idx != -1:
@@ -154,8 +151,6 @@ jobs:
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
           if "navigate_track_from_nearest_button" not in ls:
-              # Inserisci prima della barra PlacePageButtons o del primo ImageButton/LinearLayout
-              # della barra inferiore
               markers = [
                   '@+id/place_page_buttons', '@+id/track_buttons', '@+id/buttons',
                   '@+id/track_part_from', '@+id/track_save', '@+id/track_route_from',
