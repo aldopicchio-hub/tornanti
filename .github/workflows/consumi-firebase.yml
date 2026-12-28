@@ -102,6 +102,7 @@ jobs:
           PY
       - name: Crea AppImage
         run: |
+          sudo apt-get update && sudo apt-get install -y desktop-file-utils
           pip install pyinstaller google-auth requests
           pyinstaller --noconfirm --name consumi consumi.py
           mkdir AppDir && cp -r dist/consumi/. AppDir/
