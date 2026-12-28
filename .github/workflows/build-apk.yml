@@ -160,8 +160,7 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-                   # 3) Binding del pulsante: usa view.post() per eseguire il binding
-          #    quando la view è pronta, senza dipendere da onViewCreated/onStart/onResume.
+                            # 3) Binding del pulsante: inserisci bindNearestTrackButton() nell'onViewCreated esistente
           if "bindNearestTrackButton" not in s:
               binding = '''
             private void bindNearestTrackButton()
@@ -173,16 +172,29 @@ jobs:
               if (btn != null)
                 btn.setOnClickListener(v -> onNavigateFromNearestClicked());
             }
-
-            @Override
-            public void onViewCreated(@NonNull android.view.View view, @Nullable android.os.Bundle savedInstanceState)
-            {
-              super.onViewCreated(view, savedInstanceState);
-              view.post(this::bindNearestTrackButton);
-            }
             '''
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
+
+              # Inserisci la chiamata all'inizio del metodo onViewCreated esistente
+              anchor = "public void onViewCreated("
+              idx = s.find(anchor)
+              if idx != -1:
+                  brace = s.find("{", idx)
+                  if brace != -1:
+                      s = s[:brace+1] + "\n    scheduleBindNearestTrackButton();\n" + s[brace+1:]
+              else:
+                  # Se non esiste, aggiungi un metodo separato chiamato in onResume
+                  schedule = '''
+            private void scheduleBindNearestTrackButton()
+            {
+              final android.view.View view = getView();
+              if (view != null)
+                view.post(this::bindNearestTrackButton);
+            }
+            '''
+                  pos = s.rfind("}")
+                  s = s[:pos] + schedule + s[pos:]
 
           ctrl.write_text(s)
           # 4) Pulsante nel layout: sotto lo slider, sopra i pulsanti esistenti
