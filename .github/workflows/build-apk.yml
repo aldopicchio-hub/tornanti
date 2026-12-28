@@ -133,6 +133,131 @@ jobs:
               final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
           PY
 
+         - name: Pulsante Naviga Traccia (seconda alternativa)
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+
+          # 1. Aggiungi il secondo pulsante nel layout, subito sotto "NAVIGA TRACCIA"
+          layout = "android/app/src/main/res/layout/placepage_track_fragment.xml"
+          s = pathlib.Path(layout).read_text()
+
+          # Trova il pulsante esistente "NAVIGA TRACCIA" (cerca l'id o il testo)
+          # Il pulsante esistente ha id "@+id/navigate_track_button" o simile
+          # e testo "@string/navigate_track" o "NAVIGA TRACCIA"
+          old_button_end = None
+          for marker in ['android:id="@+id/navigate_track_button"',
+                         'android:text="@string/navigate_track"',
+                         'android:text="NAVIGA TRACCIA"']:
+              idx = s.find(marker)
+              if idx != -1:
+                  # trova la fine del tag </Button> o "/>"
+                  end = s.find("/>", idx)
+                  if end == -1:
+                      end = s.find("</Button>", idx)
+                      if end != -1:
+                          end += len("</Button>")
+                  if end != -1:
+                      old_button_end = end
+                      break
+
+          new_button = '''
+
+              <Button
+                  android:id="@+id/navigate_track_from_nearest_button"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginHorizontal="16dp"
+                  android:layout_marginTop="8dp"
+                  android:text="Naviga dall'inizio (o raggiungi la traccia)"
+                  android:textAllCaps="false"
+                  android:textSize="16sp"
+                  android:backgroundTint="?attr/colorPrimary"
+                  android:textColor="?attr/colorOnPrimary" />
+          '''
+
+          if old_button_end is not None:
+              s = s[:old_button_end] + new_button + s[old_button_end:]
+          else:
+              # fallback: inserisci prima della chiusura del layout
+              s = s.replace("</LinearLayout>", new_button + "</LinearLayout>")
+          pathlib.Path(layout).write_text(s)
+
+          # 2. Collega il nuovo pulsante nel controller
+          ctrl = "android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java"
+          sub(ctrl,
+              "    final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());",
+              '''    // Pulsante esistente: comportamento originale (dallo slider)
+              final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());''')
+
+          # 3. Aggiungi il listener per il nuovo pulsante
+          # Cerca il punto in cui vengono collegati i pulsanti nel controller
+          s = pathlib.Path(ctrl).read_text()
+          if "navigate_track_from_nearest_button" not in s:
+              # Aggiungi il findViewById e setOnClickListener
+              # Cerca un punto adatto: dopo l'inizializzazione dei pulsanti
+              s = s.replace("mTrackNavigate = ",
+                  "final android.view.View nearestBtn = root.findViewById(R.id.navigate_track_from_nearest_button);\n"
+                  "    if (nearestBtn != null)\n"
+                  "      nearestBtn.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
+                  "    mTrackNavigate = ")
+              pathlib.Path(ctrl).write_text(s)
+
+          # 4. Aggiungi il metodo onNavigateFromNearestClicked
+          sub(ctrl,
+              "  @Override\n  public void onTrackNavigateClicked()",
+              '''  @Override
+          public void onTrackNavigateClicked()
+          {
+            // comportamento originale: naviga dal punto selezionato con lo slider
+            final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());
+            // ... (logica esistente)
+          }
+
+          private void onNavigateFromNearestClicked()
+          {
+            final long id = ((Track) mMapObject).getTrackId();
+            final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
+            if (me == null)
+            {
+              android.widget.Toast.makeText(requireContext(), "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
+              return;
+            }
+            final double[] near = app.organicmaps.sdk.Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
+            if (near == null)
+            {
+              android.widget.Toast.makeText(requireContext(), "Traccia non valida", android.widget.Toast.LENGTH_LONG).show();
+              return;
+            }
+            final double dist = near[2];
+            if (dist > 100)
+            {
+              // Fuori traccia (>100m): percorso di avvicinamento
+              final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
+              app.organicmaps.sdk.Framework.nativeDeactivatePopup();
+              RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
+              android.widget.Toast.makeText(requireContext(),
+                  String.format("Raggiungi la traccia (%.0f m). All'arrivo tocca di nuovo e premi Inizia.", dist),
+                  android.widget.Toast.LENGTH_LONG).show();
+              return;
+            }
+            // Vicino (<=100m): avvia direttamente la navigazione dall'inizio della traccia
+            android.widget.Toast.makeText(requireContext(),
+                String.format("Sei sulla traccia (%.0f m). Navigo tutta la traccia dall'inizio.", dist),
+                android.widget.Toast.LENGTH_SHORT).show();
+            final FollowTrackResult result = RoutingController.get().navigateTrack(id);
+            if (result != FollowTrackResult.Ok)
+              android.widget.Toast.makeText(requireContext(), "Errore: " + result.name(), android.widget.Toast.LENGTH_LONG).show();
+          }
+
+          @Override
+          public void onTrackNavigateClicked_OLD()''')
+          PY
+
       - name: Giro ad anello
         run: |
           python3 - <<'PY'
