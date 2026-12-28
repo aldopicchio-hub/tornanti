@@ -71,6 +71,45 @@ jobs:
                   return False
               p.write_text(s.replace(old, new, 1))
               return True
+                    # 0) C++: nativeNearestTrackPoint
+          fw = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          if "nativeNearestTrackPoint" not in fw.read_text():
+              fw.write_text(fw.read_text() + '''
+          #include "map/track.hpp"
+          extern "C" JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeNearestTrackPoint(
+              JNIEnv * env, jclass, jlong trackId, jdouble lat, jdouble lon)
+          {
+            auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+            if (track == nullptr)
+              return nullptr;
+            auto const me = mercator::FromLatLon(lat, lon);
+            double best = 1e12, along = 0, bestAlong = 0;
+            m2::PointD nearest;
+            for (auto const & line : track->GetData().m_geometry.m_lines)
+              for (size_t i = 0; i < line.size(); ++i)
+              {
+                auto const pt = line[i].GetPoint();
+                if (i > 0) along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
+                double const d = mercator::DistanceOnEarth(me, pt);
+                if (d < best) { best = d; bestAlong = along; nearest = pt; }
+              }
+            if (best >= 1e12)
+              return nullptr;
+            auto const ll = mercator::ToLatLon(nearest);
+            jdouble const v[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
+            jdoubleArray r = env->NewDoubleArray(4);
+            env->SetDoubleArrayRegion(r, 0, 4, v);
+            return r;
+          }
+          ''')
+
+          # 0b) Java: dichiara nativeNearestTrackPoint
+          fwj = pathlib.Path("android/sdk/src/main/java/app/organicmaps/sdk/Framework.java")
+          s = fwj.read_text()
+          if "nativeNearestTrackPoint" not in s:
+              pos = s.rfind("}")
+              s = s[:pos] + "\n  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);\n" + s[pos:]
+              fwj.write_text(s)
 
           ctrl = pathlib.Path("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java")
           s = ctrl.read_text()
