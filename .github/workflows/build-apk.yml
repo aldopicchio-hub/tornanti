@@ -143,10 +143,10 @@ jobs:
           assert old in s, "pulsante posizione non trovato"
           s = s.replace(old, old + '''
               myPosition.setOnLongClickListener(v -> {
-                final int[] km = {50, 100, 150, 200};
-                new android.app.AlertDialog.Builder(v.getContext())
-                    .setTitle("Giro ad anello")
-                    .setItems(new String[] {"50 km", "100 km", "150 km", "200 km"}, (d, i) -> startLoop(v.getContext(), km[i]))
+               final int[] km = {50, 100, 150, 200, 300};
+         new android.app.AlertDialog.Builder(v.getContext())
+         .setTitle("Giro ad anello")
+         .setItems(new String[] {"50 km", "100 km", "150 km", "200 km", "300 km"}, (d, i) -> startLoop(v.getContext(), km[i]))
                     .show();
                 return true;
               });''', 1)
@@ -253,10 +253,10 @@ jobs:
                   .setItems(new String[] {"Giro ad anello", "Scelta curve", "Segui traccia GPX"}, (d, i) -> {
                     if (i == 0)
                     {
-                      final int[] km = {50, 100, 150, 200};
-                      new android.app.AlertDialog.Builder(activity)
-                          .setTitle("Lunghezza indicativa")
-                          .setItems(new String[] {"50 km", "100 km", "150 km", "200 km"}, (e, k) -> startLoop(activity, km[k]))
+                      final int[] km = {50, 100, 150, 200, 300};
+             new android.app.AlertDialog.Builder(activity)
+            .setTitle("Lunghezza indicativa")
+            .setItems(new String[] {"50 km", "100 km", "150 km", "200 km", "300 km"}, (e, k) -> startLoop(activity, km[k]))
                           .show();
                     }
                     else if (i == 1)
