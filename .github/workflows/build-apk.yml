@@ -63,7 +63,7 @@ jobs:
           print("Modifiche moto applicate")
           PY
      
-      - name: Raggiungi la traccia
+            - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
@@ -122,12 +122,12 @@ jobs:
           # 1) Soglia 150 -> 100
           s = s.replace("if (near != null && near[2] > 150)", "if (near != null && near[2] > 100)")
 
-          # 2) Nuovo metodo onNavigateFromNearestClicked
+          # 2) Nuovo metodo onNavigateFromNearestClicked (public per android:onClick)
           if "onNavigateFromNearestClicked" not in s:
               method = '''
-            private void onNavigateFromNearestClicked()
-                      {
-          android.util.Log.e("Tornanti", "onNavigateFromNearestClicked called");
+            public void onNavigateFromNearestClicked()
+            {
+              android.util.Log.e("Tornanti", "onNavigateFromNearestClicked called");
               if (mMapObject == null)
                 return;
               final long id = ((Track) mMapObject).getTrackId();
@@ -165,31 +165,10 @@ jobs:
             '''
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
-          # 3) Binding del pulsante: usa view.post(() -> bindNearestTrackButton(view))
-          if "bindNearestTrackButton" not in s:
-              binding = '''
-            private void bindNearestTrackButton(android.view.View root)
-            {
-              if (root == null)
-                return;
-              final android.view.View btn = root.findViewById(R.id.navigate_track_from_nearest_button);
-              if (btn != null)
-                btn.setOnClickListener(v -> onNavigateFromNearestClicked());
-            }
-            '''
-              pos = s.rfind("}")
-              s = s[:pos] + binding + s[pos:]
 
-              # Collega il pulsante in onViewCreated
-              anchor = "public void onViewCreated("
-              idx = s.find(anchor)
-              if idx != -1:
-                  brace = s.find("{", idx)
-                  if brace != -1:
-                      s = s[:brace+1] + "\n    view.post(() -> bindNearestTrackButton(view));\n" + s[brace+1:]
-                
-          ctrl.write_text(s) 
-          # 4) Pulsante nel layout: sotto lo slider, sopra i pulsanti esistenti
+          ctrl.write_text(s)
+
+          # 4) Pulsante nel layout con android:onClick
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
           if "navigate_track_from_nearest_button" not in ls:
@@ -216,7 +195,8 @@ jobs:
                   android:layout_marginTop="8dp"
                   android:text="Naviga dall'inizio (o raggiungi la traccia)"
                   android:textAllCaps="false"
-                  android:textSize="16sp" />
+                  android:textSize="16sp"
+                  android:onClick="onNavigateFromNearestClicked" />
               '''
               if insert_at != -1:
                   ls = ls[:insert_at] + button + ls[insert_at:]
