@@ -3760,6 +3760,328 @@ jobs:
           m.write_text(t.replace(old, "new TracksScreen(getCarContext(), 0, getOrganicMapsContext(), getSurfaceRenderer())"))
           PY
 
+      - name: "Autovelox nativi: elimina il motore duplicato"
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              text = p.read_text()
+              assert text.count(old) == 1, f"atteso un solo match in {path}: {old!r} (trovati {text.count(old)})"
+              p.write_text(text.replace(old, new, 1))
+
+          # Il beep viene consumato una sola volta dal getter nativo dedicato.
+          routing_jni = "android/sdk/src/main/cpp/app/organicmaps/sdk/routing/RoutingJni.cpp"
+          replace_once(routing_jni,
+              "static_cast<jboolean>(rm.GetSpeedCamManager().ShouldPlayBeepSignal())",
+              "static_cast<jboolean>(false)")
+
+          framework_java = "android/sdk/src/main/java/app/organicmaps/sdk/Framework.java"
+          replace_once(framework_java,
+              "public static native RoutingInfo nativeGetRouteFollowingInfo();",
+              "public static native RoutingInfo nativeGetRouteFollowingInfo();\n  public static native boolean nativeShouldPlaySpeedCameraWarningSignal();")
+
+          framework_cpp = Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
+          cpp = framework_cpp.read_text()
+          old_fn = '''JNIEXPORT jobject Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo(JNIEnv * env, jclass)
+          {
+            RoutingManager & rm = frm()->GetRoutingManager();
+            if (!rm.IsRoutingActive())
+              return nullptr;
+
+            routing::FollowingInfo info;
+            rm.GetRouteFollowingInfo(info);
+            if (!info.IsValid())
+              return nullptr;
+            return routing_jni::CreateRoutingInfo(env, info, rm);
+          }
+          '''
+          new_fn = old_fn + '''JNIEXPORT jboolean Java_app_organicmaps_sdk_Framework_nativeShouldPlaySpeedCameraWarningSignal(JNIEnv *, jclass)
+          {
+            return static_cast<jboolean>(frm()->GetRoutingManager().GetSpeedCamManager().ShouldPlayBeepSignal());
+          }
+          '''
+          assert cpp.count(old_fn) == 1, "funzione nativeGetRouteFollowingInfo non trovata o duplicata"
+          cpp = cpp.replace(old_fn, new_fn, 1)
+          registration = re.compile(
+              r'(\{"nativeGetRouteFollowingInfo",\s*"\(\)Lapp/organicmaps/sdk/routing/RoutingInfo;",\s*'
+              r'reinterpret_cast<void \*>\(&Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo\)\},)')
+          addition = '''
+              {"nativeShouldPlaySpeedCameraWarningSignal", "()Z",
+               reinterpret_cast<void *>(&Java_app_organicmaps_sdk_Framework_nativeShouldPlaySpeedCameraWarningSignal)},'''
+          cpp, count = registration.subn(lambda m: m.group(1) + addition, cpp)
+          assert count == 1, "registrazione JNI nativeGetRouteFollowingInfo non trovata o duplicata"
+          framework_cpp.write_text(cpp)
+
+          navigation = "android/libs/routing/src/main/java/app/organicmaps/routing/NavigationService.java"
+          replace_once(navigation, "if (routingInfo.shouldPlayWarningSignal())",
+                       "if (Framework.nativeShouldPlaySpeedCameraWarningSignal())")
+
+          # Il rilevamento CSV/LocationManager/TTS custom non annuncia più autovelox.
+          # SpeedAlerts resta come canale per gli avvisi meteo/traffico del fork.
+          alerts = Path("android/sdk/src/main/java/app/organicmaps/sdk/SpeedAlerts.java")
+          a = alerts.read_text()
+          signature = "private void check(Location me)"
+          assert a.count(signature) == 1, "metodo check(Location) SpeedAlerts non trovato o duplicato"
+          start = a.index(signature)
+          brace = a.index("{", start)
+          depth = 0
+          end = None
+          for i in range(brace, len(a)):
+              if a[i] == "{":
+                  depth += 1
+              elif a[i] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      end = i + 1
+                      break
+          assert end is not None, "corpo check(Location) non bilanciato"
+          a = a[:start] + signature + "\n  {\n    // Gli autovelox sono gestiti esclusivamente dal motore nativo di Organic Maps.\n  }" + a[end:]
+          old_cameras = "public static synchronized List<double[]> cameras() { return new ArrayList<>(cams); }"
+          assert a.count(old_cameras) == 1, "API cameras() SpeedAlerts non trovata o duplicata"
+          a = a.replace(old_cameras,
+              "public static synchronized List<double[]> cameras() { return java.util.Collections.emptyList(); }")
+          alerts.write_text(a)
+
+          # La voce Autovelox apre le impostazioni native Organic Maps.
+          mwm = "android/app/src/main/java/app/organicmaps/MwmActivity.java"
+          replace_once(mwm, "() -> SpeedCams.download(this)",
+                       "() -> app.organicmaps.settings.SettingsActivity.startForVoiceInstructions(this)")
+          PY
+
+      - name: Importazione CSV e GPX con avvisi visivi
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          def replace_method(source, signature, replacement, label):
+              start = source.find(signature)
+              assert start >= 0, f"metodo {label} non trovato"
+              brace = source.find("{", start)
+              depth = 0
+              end = None
+              for i in range(brace, len(source)):
+                  if source[i] == "{":
+                      depth += 1
+                  elif source[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = i + 1
+                          break
+              assert end is not None, f"corpo {label} non bilanciato"
+              return source[:start] + replacement + source[end:]
+
+          alerts_path = Path("android/sdk/src/main/java/app/organicmaps/sdk/SpeedAlerts.java")
+          alerts = alerts_path.read_text()
+          save_method = r'''private static synchronized int save(Context c, InputStream in) throws IOException
+            {
+              final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+              final byte[] buffer = new byte[8192];
+              for (int count; (count = in.read(buffer)) != -1; )
+                bytes.write(buffer, 0, count);
+              final String content = bytes.toString("UTF-8");
+              final List<double[]> list = new ArrayList<>();
+              if (content.trim().startsWith("<") && content.toLowerCase(Locale.ROOT).contains("<gpx"))
+              {
+                final java.util.regex.Matcher points = java.util.regex.Pattern.compile(
+                    "(?is)<wpt\\b([^>]*)>(.*?)</wpt>").matcher(content);
+                while (points.find())
+                {
+                  final String attributes = points.group(1);
+                  final java.util.regex.Matcher lat = java.util.regex.Pattern.compile("\\blat=\\\"([^\\\"]+)\\\"").matcher(attributes);
+                  final java.util.regex.Matcher lon = java.util.regex.Pattern.compile("\\blon=\\\"([^\\\"]+)\\\"").matcher(attributes);
+                  if (!lat.find() || !lon.find())
+                    continue;
+                  double limit = 0;
+                  final java.util.regex.Matcher speed = java.util.regex.Pattern.compile(
+                      "(?i)(?:maxspeed|speed|limit)[^0-9]{0,24}([0-9]{1,3})").matcher(points.group(2));
+                  if (speed.find())
+                    limit = Double.parseDouble(speed.group(1));
+                  try { list.add(new double[] {Double.parseDouble(lat.group(1)), Double.parseDouble(lon.group(1)), limit}); }
+                  catch (NumberFormatException ignored) {}
+                }
+              }
+              else
+              {
+                for (String line : content.split("\\r?\\n"))
+                {
+                  final String[] f = line.split(",(?=(?:[^\\\"]*\\\"[^\\\"]*\\\")*[^\\\"]*$)", -1);
+                  try
+                  {
+                    final double limit = f.length > 5 && f[5].matches("[0-9]+") ? Double.parseDouble(f[5]) : 0;
+                    list.add(new double[] {Double.parseDouble(f[1]), Double.parseDouble(f[2]), limit});
+                  }
+                  catch (RuntimeException ignored) {}
+                }
+              }
+              if (list.isEmpty())
+                throw new IOException("nessun autovelox valido nel file CSV/GPX");
+              try (Writer out = new OutputStreamWriter(new FileOutputStream(file(c)), java.nio.charset.StandardCharsets.UTF_8))
+              {
+                out.write(content);
+              }
+              cams.clear();
+              cams.addAll(list);
+              warned.clear();
+              return list.size();
+            }'''
+          alerts = replace_method(alerts, "private static synchronized int save(Context c, InputStream in) throws IOException", save_method, "save")
+          # Il roadbook legge i punti importati per mostrare gli avvisi visivi.
+          old_api = "public static synchronized List<double[]> cameras() { return java.util.Collections.emptyList(); }"
+          assert alerts.count(old_api) == 1, "API cameras() inattesa: non sovrascrivo"
+          alerts = alerts.replace(old_api, "public static synchronized List<double[]> cameras() { return new ArrayList<>(cams); }")
+          alerts_path.write_text(alerts)
+
+          # Ripristina il menu download/import: non deve essere sostituito dalle sole impostazioni vocali.
+          mwm = Path("android/app/src/main/java/app/organicmaps/MwmActivity.java")
+          m = mwm.read_text()
+          old = "() -> app.organicmaps.settings.SettingsActivity.startForVoiceInstructions(this)"
+          assert m.count(old) == 1, "voce menu Autovelox non trovata o duplicata"
+          mwm.write_text(m.replace(old, "() -> SpeedCams.download(this)", 1))
+
+          # Nessun listener GPS/TTS parallelo: la rilevazione vocale resta nativa.
+          m = mwm.read_text()
+          m, removed_start = re.subn(r"(?m)^\s*SpeedCams\.start\(this\);\s*\n", "", m)
+          m, removed_stop = re.subn(r"(?m)^\s*SpeedCams\.stop\(this\);\s*\n", "", m)
+          assert removed_start >= 1 and removed_stop >= 1, "hook lifecycle SpeedCams non trovati"
+          mwm.write_text(m)
+
+          # Il roadbook mostra l'autovelox più vicino sul percorso e lo evidenzia in rosso sotto 1 km.
+          roadbook = Path("android/app/src/main/java/app/organicmaps/Roadbook.java")
+          r = roadbook.read_text()
+          old = '''              for (int at : cameras)
+                if (at > done)
+                {
+                  text.append("\\n\\ud83d\\udcf7 AUTOVELOX tra ").append(meters(at - done));
+                  break;
+                }
+              int previous = done;'''
+          new = '''              int cameraDistance = Integer.MAX_VALUE;
+              for (int at : cameras)
+                if (at > done)
+                {
+                  cameraDistance = at - done;
+                  text.append("\\n\\u26a0 AUTOVELOX tra ").append(meters(cameraDistance));
+                  break;
+                }
+              if (cameraDistance <= 1000)
+              {
+                box.setBackgroundColor(0xFFC62828);
+                box.setTextColor(0xFFFFFFFF);
+              }
+              else
+              {
+                box.setBackgroundColor(0xFFFFF8E1);
+                box.setTextColor(0xFF000000);
+              }
+              int previous = done;'''
+          assert r.count(old) == 1, "blocco avviso autovelox Roadbook non trovato"
+          roadbook.write_text(r.replace(old, new, 1))
+          PY
+
+      - name: "Autovelox nel menu Impostazioni Android Auto"
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          settings = Path("android/libs/car/src/main/java/app/organicmaps/car/screens/settings/SettingsScreen.java")
+          source = settings.read_text()
+          old = "    builder.addItem(createHelpItem());"
+          assert source.count(old) == 1, "punto di inserimento in SettingsScreen non trovato o duplicato"
+          source = source.replace(old, "    builder.addItem(createSpeedCamerasItem());\n" + old, 1)
+          method = '''  @NonNull
+            private Item createSpeedCamerasItem()
+            {
+              final Row.Builder builder = new Row.Builder();
+              builder.setTitle("Autovelox");
+              builder.addText("Download, avvisi e gestione dati CSV/GPX");
+              builder.setOnClickListener(() -> getScreenManager().push(
+                  new SpeedCamerasScreen(getCarContext(), getOrganicMapsContext(), getSurfaceRenderer())));
+              builder.setBrowsable(true);
+              return builder.build();
+            }
+          '''
+          anchor = "  @NonNull\n  private Item createHelpItem()"
+          assert source.count(anchor) == 1, "metodo createHelpItem non trovato o duplicato"
+          source = source.replace(anchor, method + anchor, 1)
+          settings.write_text(source)
+
+          screen = Path("android/libs/car/src/main/java/app/organicmaps/car/screens/settings/SpeedCamerasScreen.java")
+          assert not screen.exists(), "SpeedCamerasScreen.java esiste già: evito di sovrascriverlo"
+          screen.write_text('''package app.organicmaps.car.screens.settings;
+
+          import android.os.Handler;
+          import android.os.Looper;
+          import androidx.annotation.NonNull;
+          import androidx.car.app.CarContext;
+          import androidx.car.app.CarToast;
+          import androidx.car.app.model.Action;
+          import androidx.car.app.model.Header;
+          import androidx.car.app.model.ItemList;
+          import androidx.car.app.model.ListTemplate;
+          import androidx.car.app.model.Row;
+          import androidx.car.app.model.Template;
+          import app.organicmaps.sdk.OrganicMaps;
+          import app.organicmaps.sdk.SpeedAlerts;
+          import app.organicmaps.sdk.car.renderer.Renderer;
+          import app.organicmaps.sdk.car.screens.BaseMapScreen;
+
+          public final class SpeedCamerasScreen extends BaseMapScreen
+          {
+            public SpeedCamerasScreen(@NonNull CarContext carContext,
+                                      @NonNull OrganicMaps organicMapsContext,
+                                      @NonNull Renderer surfaceRenderer)
+            {
+              super(carContext, organicMapsContext, surfaceRenderer);
+            }
+
+            @NonNull
+            @Override
+            protected Template onGetTemplateImpl()
+            {
+              final ItemList.Builder items = new ItemList.Builder();
+              final Row.Builder nativeAlerts = new Row.Builder();
+              nativeAlerts.setTitle("Avvisi di navigazione");
+              nativeAlerts.addText("Rilevamento e avvisi vocali nativi Organic Maps: gestiscili dalle impostazioni vocali del telefono");
+              items.addItem(nativeAlerts.build());
+
+              final Row.Builder download = new Row.Builder();
+              download.setTitle("Scarica / aggiorna autovelox");
+              download.addText("Scarica il database per gli avvisi visivi sul telefono");
+              download.setOnClickListener(this::download);
+              items.addItem(download.build());
+
+              final Row.Builder importInfo = new Row.Builder();
+              importInfo.setTitle("Importazione CSV / GPX dal telefono");
+              importInfo.addText("Per sicurezza, importa il file dal telefono a veicolo fermo: Tornanti > Autovelox > Carica file");
+              items.addItem(importInfo.build());
+
+              final Header header = new Header.Builder()
+                  .setStartHeaderAction(Action.BACK)
+                  .setTitle("Autovelox")
+                  .build();
+              return new ListTemplate.Builder().setHeader(header).setSingleList(items.build()).build();
+            }
+
+            private void download()
+            {
+              CarToast.makeText(getCarContext(), "Download autovelox avviato", CarToast.LENGTH_SHORT).show();
+              final CarContext context = getCarContext();
+              new Thread(() -> {
+                final String result = SpeedAlerts.download(context);
+                new Handler(Looper.getMainLooper()).post(() -> {
+                  CarToast.makeText(context, result, CarToast.LENGTH_LONG).show();
+                  invalidate();
+                });
+              }, "Tornanti-SpeedCameras-Download").start();
+            }
+          }
+          ''')
+          PY
+
       - name: Archivio del codice modificato
         run: tar --exclude=.git -czf "$RUNNER_TEMP/tornanti-sorgente.tar.gz" .
 
