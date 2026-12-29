@@ -165,8 +165,7 @@ jobs:
             '''
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
-
-                 # 3) Binding del pulsante: usa view.post(() -> bindNearestTrackButton(view))
+          # 3) Binding del pulsante: usa view.post(() -> bindNearestTrackButton(view))
           if "bindNearestTrackButton" not in s:
               binding = '''
             private void bindNearestTrackButton(android.view.View root)
@@ -181,14 +180,14 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
 
-              # Collega il pulsante in onViewCreated (view è il parametro di onViewCreated)
+              # Collega il pulsante in onViewCreated
               anchor = "public void onViewCreated("
               idx = s.find(anchor)
               if idx != -1:
                   brace = s.find("{", idx)
                   if brace != -1:
                       s = s[:brace+1] + "\n    view.post(() -> bindNearestTrackButton(view));\n" + s[brace+1:]
-
+                
           ctrl.write_text(s) 
           # 4) Pulsante nel layout: sotto lo slider, sopra i pulsanti esistenti
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
