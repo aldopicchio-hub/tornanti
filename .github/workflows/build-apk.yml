@@ -64,7 +64,7 @@ jobs:
           PY
 
      
-      - name: Giro ad anello      - name: Raggiungi la traccia
+      - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
