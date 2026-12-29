@@ -122,10 +122,10 @@ jobs:
           # 1) Soglia 150 -> 100
           s = s.replace("if (near != null && near[2] > 150)", "if (near != null && near[2] > 100)")
 
-          # 2) Nuovo metodo onNavigateFromNearestClicked (public per android:onClick)
+          # 2) Nuovo metodo onNavigateFromNearestClicked
           if "onNavigateFromNearestClicked" not in s:
               method = '''
-            public void onNavigateFromNearestClicked()
+            private void onNavigateFromNearestClicked()
             {
               android.util.Log.e("Tornanti", "onNavigateFromNearestClicked called");
               if (mMapObject == null)
@@ -166,9 +166,23 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
+          # 3) Listener programmatico in onViewCreated (niente android:onClick)
+          if "navigate_track_from_nearest_button" not in s:
+              anchor = "public void onViewCreated("
+              idx = s.find(anchor)
+              if idx != -1:
+                  brace = s.find("{", idx)
+                  if brace != -1:
+                      listener_code = (
+                          "\n    final android.view.View navBtn = view.findViewById(R.id.navigate_track_from_nearest_button);\n"
+                          "    if (navBtn != null)\n"
+                          "      navBtn.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
+                      )
+                      s = s[:brace+1] + listener_code + s[brace+1:]
+
           ctrl.write_text(s)
 
-          # 4) Pulsante nel layout con android:onClick
+          # 4) Pulsante nel layout SENZA android:onClick
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
           if "navigate_track_from_nearest_button" not in ls:
@@ -195,8 +209,7 @@ jobs:
                   android:layout_marginTop="8dp"
                   android:text="Naviga dall'inizio (o raggiungi la traccia)"
                   android:textAllCaps="false"
-                  android:textSize="16sp"
-                  android:onClick="onNavigateFromNearestClicked" />
+                  android:textSize="16sp" />
               '''
               if insert_at != -1:
                   ls = ls[:insert_at] + button + ls[insert_at:]
@@ -204,7 +217,6 @@ jobs:
                   ls = ls.replace("</LinearLayout>", button + "</LinearLayout>")
               layout.write_text(ls)
           PY
-
       - name: Giro ad anello
         run: |
           python3 - <<'PY'
