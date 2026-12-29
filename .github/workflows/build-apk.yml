@@ -165,7 +165,7 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-          # 3) Binding del pulsante nell'onViewCreated esistente
+                   # 3) Binding del pulsante: usa onStart + fallback
           if "bindNearestTrackButton" not in s:
               binding = '''
             private void bindNearestTrackButton()
@@ -181,12 +181,24 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
 
-              anchor = "public void onViewCreated("
+              # Collega il pulsante in onStart (esiste sempre in un Fragment)
+              anchor = "public void onStart("
               idx = s.find(anchor)
               if idx != -1:
                   brace = s.find("{", idx)
                   if brace != -1:
-                      s = s[:brace+1] + "\n    view.post(this::bindNearestTrackButton);\n" + s[brace+1:]
+                      s = s[:brace+1] + "\n    requireView().post(this::bindNearestTrackButton);\n" + s[brace+1:]
+              else:
+                  on_start = '''
+            @Override
+            public void onStart()
+            {
+              super.onStart();
+              requireView().post(this::bindNearestTrackButton);
+            }
+            '''
+                  pos = s.rfind("}")
+                  s = s[:pos] + on_start + s[pos:]
 
           ctrl.write_text(s)
 
