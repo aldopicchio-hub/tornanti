@@ -3182,12 +3182,24 @@ jobs:
               final StringBuilder text = new StringBuilder("Percorsi " + meters(done) + "  Mancano " + meters(Integer.parseInt(head[1])));
               if (!alert.isEmpty())
                 text.append("\\n\\u26a0 ").append(alert.toUpperCase(Locale.ITALY));
+              int cameraDistance = Integer.MAX_VALUE;
               for (int at : cameras)
                 if (at > done)
                 {
-                  text.append("\\n\\ud83d\\udcf7 AUTOVELOX tra ").append(meters(at - done));
+                  cameraDistance = at - done;
+                  text.append("\\n\\u26a0 AUTOVELOX tra ").append(meters(cameraDistance));
                   break;
                 }
+              if (cameraDistance <= 1000)
+              {
+                box.setBackgroundColor(0xFFC62828);
+                box.setTextColor(0xFFFFFFFF);
+              }
+              else
+              {
+                box.setBackgroundColor(0xFFFFF8E1);
+                box.setTextColor(0xFF000000);
+              }
               int previous = done;
               for (int i = 1; i < rows.length && i <= 4; ++i)
               {
@@ -3956,38 +3968,7 @@ jobs:
           assert removed_start >= 1 and removed_stop >= 1, "hook lifecycle SpeedCams non trovati"
           mwm.write_text(m)
 
-          # Il roadbook mostra l'autovelox più vicino sul percorso e lo evidenzia in rosso sotto 1 km.
-          roadbook = Path("android/app/src/main/java/app/organicmaps/Roadbook.java")
-          r = roadbook.read_text()
-          pattern = re.compile(
-              r'(?s)[ \t]*for \(int at : cameras\)\s*'
-              r'if \(at > done\)\s*\{.*?\}\s*'
-              r'(?=int previous = done;)'
-          )
-          new_block = r"""
-              int cameraDistance = Integer.MAX_VALUE;
-              for (int at : cameras)
-                if (at > done)
-                {
-                  cameraDistance = at - done;
-                  text.append("\\n\\u26a0 AUTOVELOX tra ").append(meters(cameraDistance));
-                  break;
-                }
-              if (cameraDistance <= 1000)
-              {
-                box.setBackgroundColor(0xFFC62828);
-                box.setTextColor(0xFFFFFFFF);
-              }
-              else
-              {
-                box.setBackgroundColor(0xFFFFF8E1);
-                box.setTextColor(0xFF000000);
-              }
-              """
-          r, count = pattern.subn(new_block, r, count=1)
-          assert count == 1, "blocco autovelox Roadbook non trovato o ambiguo"
-          assert "cameraDistance <= 1000" in r, "avviso visivo Roadbook non inserito"
-          roadbook.write_text(r)
+          # L'avviso visivo è inserito direttamente nella generazione di Roadbook.java.
           PY
 
       - name: "Autovelox nel menu Impostazioni Android Auto"
