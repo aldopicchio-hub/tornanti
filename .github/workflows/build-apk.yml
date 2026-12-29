@@ -62,24 +62,18 @@ jobs:
           assert n; f.write_text(s)
           print("Modifiche moto applicate")
           PY
-     
+
       - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
-          def sub(path, old, new, required=True):
+          def sub(path, old, new):
               p = pathlib.Path(path); s = p.read_text()
-              if old not in s:
-                  if required:
-                      raise SystemExit(f"NON TROVATO in {path}: {old[:80]}")
-                  return False
+              assert old in s, f"non trovato in {path}: {old}"
               p.write_text(s.replace(old, new, 1))
-              return True
-
-          # 0) C++: nativeNearestTrackPoint
-          fw = pathlib.Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
-          if "nativeNearestTrackPoint" not in fw.read_text():
-              fw.write_text(fw.read_text() + '''
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
           #include "map/track.hpp"
           extern "C" JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeNearestTrackPoint(
               JNIEnv * env, jclass, jlong trackId, jdouble lat, jdouble lon)
@@ -91,132 +85,54 @@ jobs:
             double best = 1e12, along = 0, bestAlong = 0;
             m2::PointD nearest;
             for (auto const & line : track->GetData().m_geometry.m_lines)
+            {
               for (size_t i = 0; i < line.size(); ++i)
               {
                 auto const pt = line[i].GetPoint();
-                if (i > 0) along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
+                if (i > 0)
+                  along += mercator::DistanceOnEarth(line[i - 1].GetPoint(), pt);
                 double const d = mercator::DistanceOnEarth(me, pt);
-                if (d < best) { best = d; bestAlong = along; nearest = pt; }
+                if (d < best)
+                {
+                  best = d;
+                  bestAlong = along;
+                  nearest = pt;
+                }
               }
+            }
             if (best >= 1e12)
               return nullptr;
             auto const ll = mercator::ToLatLon(nearest);
-            jdouble const v[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
-            jdoubleArray r = env->NewDoubleArray(4);
-            env->SetDoubleArrayRegion(r, 0, 4, v);
-            return r;
+            jdouble const values[4] = {ll.m_lat, ll.m_lon, best, bestAlong};
+            jdoubleArray result = env->NewDoubleArray(4);
+            env->SetDoubleArrayRegion(result, 0, 4, values);
+            return result;
           }
           ''')
-
-          # 0b) Java: dichiara nativeNearestTrackPoint
-          fwj = pathlib.Path("android/sdk/src/main/java/app/organicmaps/sdk/Framework.java")
-          s = fwj.read_text()
-          if "nativeNearestTrackPoint" not in s:
-              pos = s.rfind("}")
-              s = s[:pos] + "\n  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);\n" + s[pos:]
-              fwj.write_text(s)
-
-          ctrl = pathlib.Path("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java")
-          s = ctrl.read_text()
-
-          # 1) Soglia 150 -> 100
-          s = s.replace("if (near != null && near[2] > 150)", "if (near != null && near[2] > 100)")
-
-          # 2) Nuovo metodo onNavigateFromNearestClicked
-          if "onNavigateFromNearestClicked" not in s:
-              method = '''
-            private void onNavigateFromNearestClicked()
-            {
-              android.util.Log.e("Tornanti", "onNavigateFromNearestClicked called");
-              if (mMapObject == null)
-                return;
-              final long id = ((Track) mMapObject).getTrackId();
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java",
+              "public static native int nativeNavigateTrack(long trackId);",
+              "public static native int nativeNavigateTrack(long trackId);\n  public static native double[] nativeNearestTrackPoint(long trackId, double lat, double lon);")
+          sub("android/app/src/main/java/app/organicmaps/widget/placepage/PlacePageController.java",
+              "    final FollowTrackResult result = RoutingController.get().navigateTrack(((Track) mMapObject).getTrackId());",
+              '''    final long id = ((Track) mMapObject).getTrackId();
               final MapObject me = app.organicmaps.MwmApplication.from(requireContext()).getLocationHelper().getMyPosition();
-              if (me == null)
+              if (me != null)
               {
-                android.widget.Toast.makeText(requireContext(),
-                    "Posizione non disponibile", android.widget.Toast.LENGTH_LONG).show();
-                return;
+                final double[] near = Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
+                if (near != null && near[2] > 150)
+                {
+                  android.widget.Toast.makeText(requireContext(),
+                      String.format("Raggiungi la traccia (salti %.1f km). All'arrivo tocca la traccia e avviala.", near[3] / 1000),
+                      android.widget.Toast.LENGTH_LONG).show();
+                  final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", near[0], near[1]);
+                  Framework.nativeDeactivatePopup();
+                  RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
+                  return;
+                }
               }
-              final double[] near = Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
-              if (near == null)
-              {
-                android.widget.Toast.makeText(requireContext(),
-                    "Traccia non valida", android.widget.Toast.LENGTH_LONG).show();
-                return;
-              }
-              if (near[2] > 100)
-              {
-                android.widget.Toast.makeText(requireContext(),
-                    String.format("Raggiungi la traccia (salti %.1f km). All'arrivo tocca la traccia e avviala.", near[3] / 1000),
-                    android.widget.Toast.LENGTH_LONG).show();
-                final MapObject target = MapObject.createMapObject(
-                    MapObject.API_POINT, "Traccia", "", near[0], near[1]);
-                Framework.nativeDeactivatePopup();
-                RoutingController.get().prepare(me, target, app.organicmaps.sdk.Router.Vehicle);
-                return;
-              }
-              final FollowTrackResult result = RoutingController.get().navigateTrack(id);
-              if (result == FollowTrackResult.Ok)
-                Framework.nativeDeactivatePopup();
-              else
-                Utils.showFollowTrackError(requireContext(), result);
-            }
-            '''
-              pos = s.rfind("}")
-              s = s[:pos] + method + s[pos:]
-
-          # 3) Listener programmatico in onViewCreated (niente android:onClick)
-          if "navigate_track_from_nearest_button" not in s:
-              anchor = "public void onViewCreated("
-              idx = s.find(anchor)
-              if idx != -1:
-                  brace = s.find("{", idx)
-                  if brace != -1:
-                      listener_code = (
-                          "\n    final android.view.View navBtn = view.findViewById(R.id.navigate_track_from_nearest_button);\n"
-                          "    if (navBtn != null)\n"
-                          "      navBtn.setOnClickListener(v -> onNavigateFromNearestClicked());\n"
-                      )
-                      s = s[:brace+1] + listener_code + s[brace+1:]
-
-          ctrl.write_text(s)
-
-          # 4) Pulsante nel layout SENZA android:onClick
-          layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
-          ls = layout.read_text()
-          if "navigate_track_from_nearest_button" not in ls:
-              markers = [
-                  '@+id/place_page_buttons', '@+id/track_buttons', '@+id/buttons',
-                  '@+id/track_part_from', '@+id/track_save', '@+id/track_route_from',
-                  '@+id/track_route_to', '@+id/track_remove', '@+id/track_delete',
-                  '@+id/delete', '@+id/save',
-              ]
-              insert_at = -1
-              for m in markers:
-                  i = ls.find(m)
-                  if i != -1:
-                      start = ls.rfind("<", 0, i)
-                      if start != -1:
-                          insert_at = start
-                          break
-              button = '''
-              <Button
-                  android:id="@+id/navigate_track_from_nearest_button"
-                  android:layout_width="match_parent"
-                  android:layout_height="wrap_content"
-                  android:layout_marginHorizontal="16dp"
-                  android:layout_marginTop="8dp"
-                  android:text="Naviga dall'inizio (o raggiungi la traccia)"
-                  android:textAllCaps="false"
-                  android:textSize="16sp" />
-              '''
-              if insert_at != -1:
-                  ls = ls[:insert_at] + button + ls[insert_at:]
-              else:
-                  ls = ls.replace("</LinearLayout>", button + "</LinearLayout>")
-              layout.write_text(ls)
+              final FollowTrackResult result = RoutingController.get().navigateTrack(id);''')
           PY
+
       - name: Giro ad anello
         run: |
           python3 - <<'PY'
@@ -3512,6 +3428,311 @@ jobs:
             private static void draw()''')
           sub(r, "reopen.setVisibility(rows.length > 0 && hidden ? android.view.View.VISIBLE : android.view.View.GONE);",
               "reopen.setVisibility(rows.length > 0 && hidden ? android.view.View.VISIBLE : android.view.View.GONE);\n    place();")
+          PY
+
+      - name: Itinerario unico
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          def sub(path, old, new):
+              p = pathlib.Path(path); s = p.read_text()
+              assert old in s, f"non trovato in {path}: {old}"
+              p.write_text(s.replace(old, new, 1))
+          sdk = "android/sdk/src/main/"
+          p = pathlib.Path(sdk + "cpp/app/organicmaps/sdk/Framework.cpp")
+          p.write_text(p.read_text() + '''
+          // [distanza dal punto piu' vicino, lat, lon, lat, lon, ...] da quel punto alla fine (giro completo se ad anello)
+          extern "C" JNIEXPORT jdoubleArray Java_app_organicmaps_sdk_Framework_nativeTrackFrom(
+              JNIEnv * env, jclass, jlong trackId, jdouble lat, jdouble lon)
+          {
+            auto const * track = frm()->GetBookmarkManager().GetTrack(static_cast<kml::TrackId>(trackId));
+            if (track == nullptr)
+              return nullptr;
+            std::vector<m2::PointD> all;
+            for (auto const & line : track->GetData().m_geometry.m_lines)
+              for (auto const & point : line)
+                all.push_back(point.GetPoint());
+            if (all.size() < 2)
+              return nullptr;
+            auto const me = mercator::FromLatLon(lat, lon);
+            size_t best = 0;
+            double bestDistance = mercator::DistanceOnEarth(me, all[0]);
+            for (size_t i = 1; i < all.size(); ++i)
+            {
+              double const d = mercator::DistanceOnEarth(me, all[i]);
+              if (d < bestDistance)
+              {
+                bestDistance = d;
+                best = i;
+              }
+            }
+            bool const loop = mercator::DistanceOnEarth(all.front(), all.back()) < 500;
+            std::vector<jdouble> out{bestDistance};
+            auto const add = [&out](m2::PointD const & pt)
+            {
+              auto const ll = mercator::ToLatLon(pt);
+              out.push_back(ll.m_lat);
+              out.push_back(ll.m_lon);
+            };
+            for (size_t i = best; i < all.size(); ++i)
+              add(all[i]);
+            if (loop)
+              for (size_t i = 0; i <= best; ++i)
+                add(all[i]);
+            jdoubleArray result = env->NewDoubleArray(out.size());
+            env->SetDoubleArrayRegion(result, 0, out.size(), out.data());
+            return result;
+          }
+          ''')
+          sub(sdk + "java/app/organicmaps/sdk/Framework.java", "public static native void nativeRerouteNow();",
+              "public static native void nativeRerouteNow();\n  public static native double[] nativeTrackFrom(long trackId, double lat, double lon);")
+          app = "android/app/src/main/java/app/organicmaps/"
+          pathlib.Path(app + "JoinTrack.java").write_text('''package app.organicmaps;
+
+          import android.app.Activity;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.widget.Toast;
+          import app.organicmaps.sdk.Framework;
+          import app.organicmaps.sdk.Router;
+          import app.organicmaps.sdk.bookmarks.data.BookmarkCategory;
+          import app.organicmaps.sdk.bookmarks.data.BookmarkManager;
+          import app.organicmaps.sdk.bookmarks.data.MapObject;
+          import app.organicmaps.sdk.routing.JunctionInfo;
+          import app.organicmaps.sdk.routing.RoutingController;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.util.HashSet;
+          import java.util.Locale;
+          import java.util.Set;
+
+          // Unisce la strada fino alla traccia e la traccia in un solo itinerario
+          public final class JoinTrack
+          {
+            private static final Handler ui = new Handler(Looper.getMainLooper());
+            private static boolean busy;
+
+            public static void start(Activity a, long trackId)
+            {
+              final MapObject me = MwmApplication.from(a).getLocationHelper().getMyPosition();
+              if (me == null)
+              {
+                say(a, "Posizione non disponibile: attendi il GPS");
+                return;
+              }
+              final double[] track = Framework.nativeTrackFrom(trackId, me.getLat(), me.getLon());
+              if (track == null || busy)
+                return;
+              busy = true;
+              Framework.nativeDeactivatePopup();
+              if (track[0] <= 150)
+              {
+                build(a, new JunctionInfo[0], track);
+                return;
+              }
+              say(a, "Calcolo la strada fino alla traccia...");
+              final MapObject target = MapObject.createMapObject(MapObject.API_POINT, "Traccia", "", track[1], track[2]);
+              RoutingController.get().prepare(me, target, Router.Vehicle);
+              waitRoad(a, track, 120);
+            }
+
+            private static void waitRoad(Activity a, double[] track, int tries)
+            {
+              ui.postDelayed(() -> {
+                final RoutingController routing = RoutingController.get();
+                if (routing.isBuilt())
+                {
+                  final JunctionInfo[] road = Framework.nativeGetRouteJunctionPoints(20);
+                  routing.cancel();
+                  build(a, road == null ? new JunctionInfo[0] : road, track);
+                }
+                else if (routing.isErrorEncountered() || tries == 0)
+                {
+                  busy = false;
+                  say(a, "Strada fino alla traccia non calcolata: controlla le mappe scaricate");
+                }
+                else
+                  waitRoad(a, track, tries - 1);
+              }, 500);
+            }
+
+            private static Set<Long> trackIds()
+            {
+              final Set<Long> ids = new HashSet<>();
+              for (BookmarkCategory c : BookmarkManager.INSTANCE.getCategories())
+                for (int i = 0; i < c.getTracksCount(); ++i)
+                  ids.add(c.getTrackIdByPosition(i));
+              return ids;
+            }
+
+            private static void build(Activity a, JunctionInfo[] road, double[] track)
+            {
+              final StringBuilder gpx = new StringBuilder("<?xml version='1.0' encoding='UTF-8'?>"
+                  + "<gpx version='1.1' creator='Tornanti' xmlns='http://www.topografix.com/GPX/1/1'>"
+                  + "<trk><name>Itinerario completo</name><trkseg>");
+              for (JunctionInfo p : road)
+                point(gpx, p.mLat, p.mLon);
+              for (int i = 1; i + 1 < track.length; i += 2)
+                point(gpx, track[i], track[i + 1]);
+              gpx.append("</trkseg></trk></gpx>");
+              final File file = new File(a.getCacheDir(), "itinerario-" + System.currentTimeMillis() + ".gpx");
+              try (FileOutputStream out = new FileOutputStream(file))
+              {
+                out.write(gpx.toString().getBytes("UTF-8"));
+              }
+              catch (java.io.IOException e)
+              {
+                busy = false;
+                say(a, "Errore: " + e.getMessage());
+                return;
+              }
+              final Set<Long> before = trackIds();
+              BookmarkManager.INSTANCE.loadBookmarksFile(file.getAbsolutePath(), true);
+              follow(a, before, 40);
+            }
+
+            private static void point(StringBuilder gpx, double lat, double lon)
+            {
+              gpx.append(String.format(Locale.US, "<trkpt lat='%.6f' lon='%.6f'/>", lat, lon));
+            }
+
+            private static void follow(Activity a, Set<Long> before, int tries)
+            {
+              ui.postDelayed(() -> {
+                for (Long id : trackIds())
+                  if (!before.contains(id))
+                  {
+                    busy = false;
+                    Framework.nativeSelectTrackStart(id);
+                    final String result = RoutingController.get().navigateTrack(id).name();
+                    if (!"Ok".equals(result))
+                      say(a, "Itinerario creato: toccalo sulla mappa e premi Naviga");
+                    return;
+                  }
+                if (tries > 0)
+                  follow(a, before, tries - 1);
+                else
+                {
+                  busy = false;
+                  say(a, "Itinerario non creato");
+                }
+              }, 500);
+            }
+
+            private static void say(Activity a, String text) { Toast.makeText(a, text, Toast.LENGTH_LONG).show(); }
+          }
+          ''')
+          f = app + "widget/placepage/sections/PlacePageTrackFragment.java"
+          sub(f, "super.onViewCreated(view, savedInstanceState);\n", '''super.onViewCreated(view, savedInstanceState);
+              final android.widget.Button join = new android.widget.Button(requireContext());
+              join.setText("Naviga dall'inizio (o raggiungi la traccia)");
+              join.setAllCaps(false);
+              join.setOnClickListener(v -> {
+                if (mTrack != null)
+                  app.organicmaps.JoinTrack.start(requireActivity(), mTrack.getTrackId());
+              });
+              ((android.view.ViewGroup) view).addView(join);
+          ''')
+          # Il tasto Naviga in basso torna come l'originale (segue il cursore della traccia)
+          c = app + "widget/placepage/PlacePageController.java"
+          def method(text):
+              a = text.index("  private void onTrackNavigateClicked()")
+              return a, text.index("  private void onTrackRemoveClicked()", a)
+          original = subprocess.check_output(["git", "show", "HEAD:" + c], text=True)
+          now = pathlib.Path(c).read_text()
+          a, b = method(original)
+          x, y = method(now)
+          pathlib.Path(c).write_text(now[:x] + original[a:b] + now[y:])
+          PY
+
+      - name: Android Auto tracce
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          d = pathlib.Path("android/libs/car/src/main/java/app/organicmaps/car/screens")
+          f = d / "TracksScreen.java"
+          s = f.read_text()
+          def sub(old, new, count=1):
+              global s
+              assert old in s, f"non trovato: {old}"
+              s = s.replace(old, new, count)
+          nav = (d / "NavigationScreen.java").read_text()
+          for line in re.findall(r"^import [\w.]+\.(?:OrganicMaps|Renderer);$", nav, re.M):
+              sub("import java.util.*;", line + "\nimport java.util.*;")
+          sub("public TracksScreen(@NonNull CarContext context, int from)",
+              "private final OrganicMaps mApp;\n  private final Renderer mRenderer;\n\n"
+              "  public TracksScreen(@NonNull CarContext context, int from, @NonNull OrganicMaps app, @NonNull Renderer renderer)")
+          sub("    mFrom = from;\n", "    mFrom = from;\n    mApp = app;\n    mRenderer = renderer;\n")
+          sub("new TracksScreen(getCarContext(), mFrom + PAGE)", "new TracksScreen(getCarContext(), mFrom + PAGE, mApp, mRenderer)")
+          # Toccando una traccia: Naviga oppure Elimina
+          sub("() -> follow(id)", "() -> actions(id)")
+          a = s.index("  private void follow(long id)")
+          s = s[:a] + '''  private void actions(long id)
+            {
+              getScreenManager().push(new Screen(getCarContext())
+              {
+                @NonNull
+                @Override
+                public Template onGetTemplate()
+                {
+                  final ItemList list = new ItemList.Builder()
+                      .addItem(new Row.Builder().setTitle("Naviga").setOnClickListener(() -> follow(id)).build())
+                      .addItem(new Row.Builder().setTitle("Elimina traccia").setOnClickListener(() -> {
+                        BookmarkManager.INSTANCE.deleteTrack(id);
+                        CarToast.makeText(getCarContext(), "Traccia eliminata", CarToast.LENGTH_SHORT).show();
+                        TracksScreen.this.invalidate();
+                        finish();
+                      }).build())
+                      .build();
+                  return new ListTemplate.Builder().setTitle("Traccia").setHeaderAction(Action.BACK).setSingleList(list).build();
+                }
+              });
+            }
+
+            private void follow(long id)
+            {
+              app.organicmaps.sdk.Framework.nativeSelectTrackStart(id);
+              final String result = RoutingController.get().navigateTrack(id).name();
+              if (!"Ok".equals(result))
+              {
+                CarToast.makeText(getCarContext(), "Impossibile seguire la traccia: " + result, CarToast.LENGTH_LONG).show();
+                return;
+              }
+              CarToast.makeText(getCarContext(), "Avvio della traccia...", CarToast.LENGTH_SHORT).show();
+              waitStart(getScreenManager(), 40);
+            }
+
+            // Attende che la traccia sia pronta, avvia la guida e apre la schermata di navigazione
+            private void waitStart(androidx.car.app.ScreenManager screens, int tries)
+            {
+              new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                final RoutingController routing = RoutingController.get();
+                if (routing.isNavigating())
+                {
+                  screens.popTo(NavigationScreen.MARKER);
+                  if (!(screens.getTop() instanceof NavigationScreen))
+                    screens.push(new NavigationScreen.Builder(getCarContext(), mApp, mRenderer).build());
+                  return;
+                }
+                if (routing.isPlanning() && routing.isBuilt())
+                  routing.start();
+                if (tries > 0)
+                  waitStart(screens, tries - 1);
+                else
+                  CarToast.makeText(getCarContext(), "La traccia non parte: controlla GPS e mappe", CarToast.LENGTH_LONG).show();
+              }, 500);
+            }
+          }
+          '''
+          sub("new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::invalidate, 2000);",
+              "final android.os.Handler later = new android.os.Handler(android.os.Looper.getMainLooper());\n"
+              "    later.postDelayed(this::invalidate, 2000);\n    later.postDelayed(this::invalidate, 6000);")
+          f.write_text(s)
+          m = d / "MapScreen.java"
+          t = m.read_text()
+          old = "new TracksScreen(getCarContext(), 0)"
+          assert old in t
+          m.write_text(t.replace(old, "new TracksScreen(getCarContext(), 0, getOrganicMapsContext(), getSurfaceRenderer())"))
           PY
 
       - name: Archivio del codice modificato
