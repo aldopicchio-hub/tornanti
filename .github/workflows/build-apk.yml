@@ -63,7 +63,7 @@ jobs:
           print("Modifiche moto applicate")
           PY
      
-            - name: Raggiungi la traccia
+      - name: Raggiungi la traccia
         run: |
           python3 - <<'PY'
           import pathlib
