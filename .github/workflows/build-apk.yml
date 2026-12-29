@@ -2,6 +2,19 @@ name: Compila APK
 
 on:
   workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch, tag o commit di organicmaps/organicmaps"
+        required: true
+        default: "master"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tornanti-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
@@ -11,12 +24,24 @@ jobs:
       - name: Libera spazio su disco
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
 
-      - name: Scarica Organic Maps
+      - name: Scarica Organic Maps ufficiale
         uses: actions/checkout@v6
         with:
           repository: organicmaps/organicmaps
+          ref: ${{ inputs.source_ref }}
           submodules: recursive
           fetch-depth: 200
+          persist-credentials: false
+
+      - name: Registra la revisione sorgente
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Sorgente ufficiale: $(git remote get-url origin)"
+          echo "Commit: $(git rev-parse HEAD)"
+          git submodule status
 
       - name: Modifiche moto
         run: |
@@ -3763,19 +3788,40 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        shell: bash
         run: |
-          test -n "$KEYSTORE" -a -n "$KEYSTORE_PASS" || { echo "error: mancano i Secrets"; exit 1; }
-          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/k.p12"
-          APK=$(find android -path '*outputs/apk*' -iname '*release*.apk' | head -1)
-          test -n "$APK" || { echo "error: APK release non trovato"; exit 1; }
-          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$TOOLS/zipalign" -f -P 16 4 "$APK" allineato.apk
-          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/k.p12" --ks-pass env:KEYSTORE_PASS --out Tornanti-release.apk allineato.apk
-          "$TOOLS/apksigner" verify Tornanti-release.apk
+          set -euo pipefail
+          test -n "$KEYSTORE" || { echo "::error::Secret KEYSTORE mancante"; exit 1; }
+          test -n "$KEYSTORE_PASS" || { echo "::error::Secret KEYSTORE_PASS mancante"; exit 1; }
 
-      - name: Salva l'APK
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/tornanti-keystore.p12"
+          test -s "$RUNNER_TEMP/tornanti-keystore.p12" || { echo "::error::Keystore vuoto o Base64 non valido"; exit 1; }
+
+          APK_DIR="android/app/build/outputs/apk/fdroid/release"
+          mapfile -t APKS < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort)
+          if [ "${#APKS[@]}" -ne 1 ]; then
+            echo "::error::Atteso un solo APK in $APK_DIR; trovati ${#APKS[@]}"
+            printf '%s\n' "${APKS[@]}"
+            exit 1
+          fi
+          APK="${APKS[0]}"
+
+          TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$TOOLS/zipalign" && test -x "$TOOLS/apksigner"
+          "$TOOLS/zipalign" -f -P 16 4 "$APK" "$RUNNER_TEMP/tornanti-aligned.apk"
+          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/tornanti-keystore.p12" \
+            --ks-type PKCS12 --ks-pass env:KEYSTORE_PASS \
+            --out Tornanti-release.apk "$RUNNER_TEMP/tornanti-aligned.apk"
+          "$TOOLS/apksigner" verify --verbose --print-certs Tornanti-release.apk
+          sha256sum Tornanti-release.apk | tee Tornanti-release.apk.sha256
+
+      - name: Salva APK e checksum
         uses: actions/upload-artifact@v4
         with:
-          name: apk-moto-release
-          path: Tornanti-release.apk
+          name: apk-tornanti-release
+          path: |
+            Tornanti-release.apk
+            Tornanti-release.apk.sha256
           if-no-files-found: error
+          retention-days: 30
