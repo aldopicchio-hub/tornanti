@@ -3959,14 +3959,13 @@ jobs:
           # Il roadbook mostra l'autovelox più vicino sul percorso e lo evidenzia in rosso sotto 1 km.
           roadbook = Path("android/app/src/main/java/app/organicmaps/Roadbook.java")
           r = roadbook.read_text()
-          old = '''              for (int at : cameras)
-                if (at > done)
-                {
-                  text.append("\\n\\ud83d\\udcf7 AUTOVELOX tra ").append(meters(at - done));
-                  break;
-                }
-              int previous = done;'''
-          new = '''              int cameraDistance = Integer.MAX_VALUE;
+          pattern = re.compile(
+              r'(?s)[ \t]*for \(int at : cameras\)\s*'
+              r'if \(at > done\)\s*\{.*?\}\s*'
+              r'(?=int previous = done;)'
+          )
+          new_block = r"""
+              int cameraDistance = Integer.MAX_VALUE;
               for (int at : cameras)
                 if (at > done)
                 {
@@ -3984,9 +3983,11 @@ jobs:
                 box.setBackgroundColor(0xFFFFF8E1);
                 box.setTextColor(0xFF000000);
               }
-              int previous = done;'''
-          assert r.count(old) == 1, "blocco avviso autovelox Roadbook non trovato"
-          roadbook.write_text(r.replace(old, new, 1))
+              """
+          r, count = pattern.subn(new_block, r, count=1)
+          assert count == 1, "blocco autovelox Roadbook non trovato o ambiguo"
+          assert "cameraDistance <= 1000" in r, "avviso visivo Roadbook non inserito"
+          roadbook.write_text(r)
           PY
 
       - name: "Autovelox nel menu Impostazioni Android Auto"
