@@ -3785,26 +3785,33 @@ jobs:
 
           framework_cpp = Path("android/sdk/src/main/cpp/app/organicmaps/sdk/Framework.cpp")
           cpp = framework_cpp.read_text()
-          old_fn = '''JNIEXPORT jobject Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo(JNIEnv * env, jclass)
-          {
-            RoutingManager & rm = frm()->GetRoutingManager();
-            if (!rm.IsRoutingActive())
-              return nullptr;
+          marker = "JNIEXPORT jobject Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo("
+          assert cpp.count(marker) == 1, (
+              "attesa una sola definizione nativeGetRouteFollowingInfo in Framework.cpp; "
+              f"trovate {cpp.count(marker)}"
+          )
+          if "Java_app_organicmaps_sdk_Framework_nativeShouldPlaySpeedCameraWarningSignal" in cpp:
+              raise AssertionError("getter JNI autovelox già presente: possibile applicazione doppia della patch")
 
-            routing::FollowingInfo info;
-            rm.GetRouteFollowingInfo(info);
-            if (!info.IsValid())
-              return nullptr;
-            return routing_jni::CreateRoutingInfo(env, info, rm);
-          }
-          '''
-          new_fn = old_fn + '''JNIEXPORT jboolean Java_app_organicmaps_sdk_Framework_nativeShouldPlaySpeedCameraWarningSignal(JNIEnv *, jclass)
-          {
-            return static_cast<jboolean>(frm()->GetRoutingManager().GetSpeedCamManager().ShouldPlayBeepSignal());
-          }
-          '''
-          assert cpp.count(old_fn) == 1, "funzione nativeGetRouteFollowingInfo non trovata o duplicata"
-          cpp = cpp.replace(old_fn, new_fn, 1)
+          # Non confrontare un blocco C++ multilinea: l'indentazione del blocco Python
+          # YAML non coincide necessariamente con quella del sorgente upstream.
+          fn_start = cpp.index(marker)
+          fn_open = cpp.find("{", fn_start)
+          assert fn_open != -1, "apertura funzione nativeGetRouteFollowingInfo non trovata"
+          depth = 0
+          fn_end = None
+          for pos in range(fn_open, len(cpp)):
+              if cpp[pos] == "{":
+                  depth += 1
+              elif cpp[pos] == "}":
+                  depth -= 1
+                  if depth == 0:
+                      fn_end = pos + 1
+                      break
+          assert fn_end is not None, "chiusura funzione nativeGetRouteFollowingInfo non trovata"
+
+          new_fn = "\n\nJNIEXPORT jboolean Java_app_organicmaps_sdk_Framework_nativeShouldPlaySpeedCameraWarningSignal(JNIEnv *, jclass)\n{\n  return static_cast<jboolean>(frm()->GetRoutingManager().GetSpeedCamManager().ShouldPlayBeepSignal());\n}\n"
+          cpp = cpp[:fn_end] + new_fn + cpp[fn_end:]
           registration = re.compile(
               r'(\{"nativeGetRouteFollowingInfo",\s*"\(\)Lapp/organicmaps/sdk/routing/RoutingInfo;",\s*'
               r'reinterpret_cast<void \*>\(&Java_app_organicmaps_sdk_Framework_nativeGetRouteFollowingInfo\)\},)')
