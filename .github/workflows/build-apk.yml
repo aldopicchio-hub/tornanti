@@ -165,12 +165,11 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + method + s[pos:]
 
-                   # 3) Binding del pulsante: usa onStart + fallback
+                 # 3) Binding del pulsante: usa view.post(() -> bindNearestTrackButton(view))
           if "bindNearestTrackButton" not in s:
               binding = '''
-            private void bindNearestTrackButton()
+            private void bindNearestTrackButton(android.view.View root)
             {
-              final android.view.View root = getView();
               if (root == null)
                 return;
               final android.view.View btn = root.findViewById(R.id.navigate_track_from_nearest_button);
@@ -181,27 +180,15 @@ jobs:
               pos = s.rfind("}")
               s = s[:pos] + binding + s[pos:]
 
-              # Collega il pulsante in onStart (esiste sempre in un Fragment)
-              anchor = "public void onStart("
+              # Collega il pulsante in onViewCreated (view è il parametro di onViewCreated)
+              anchor = "public void onViewCreated("
               idx = s.find(anchor)
               if idx != -1:
                   brace = s.find("{", idx)
                   if brace != -1:
-                      s = s[:brace+1] + "\n    requireView().post(this::bindNearestTrackButton);\n" + s[brace+1:]
-              else:
-                  on_start = '''
-            @Override
-            public void onStart()
-            {
-              super.onStart();
-              requireView().post(this::bindNearestTrackButton);
-            }
-            '''
-                  pos = s.rfind("}")
-                  s = s[:pos] + on_start + s[pos:]
+                      s = s[:brace+1] + "\n    view.post(() -> bindNearestTrackButton(view));\n" + s[brace+1:]
 
-          ctrl.write_text(s)
-
+          ctrl.write_text(s) 
           # 4) Pulsante nel layout: sotto lo slider, sopra i pulsanti esistenti
           layout = pathlib.Path("android/app/src/main/res/layout/placepage_track_fragment.xml")
           ls = layout.read_text()
