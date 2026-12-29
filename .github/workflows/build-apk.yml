@@ -119,7 +119,7 @@ jobs:
               if (me != null)
               {
                 final double[] near = Framework.nativeNearestTrackPoint(id, me.getLat(), me.getLon());
-                if (near != null && near[2] > 150)
+                if (near != null && near[2] > 100)
                 {
                   android.widget.Toast.makeText(requireContext(),
                       String.format("Raggiungi la traccia (salti %.1f km). All'arrivo tocca la traccia e avviala.", near[3] / 1000),
