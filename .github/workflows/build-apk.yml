@@ -126,7 +126,8 @@ jobs:
           if "onNavigateFromNearestClicked" not in s:
               method = '''
             private void onNavigateFromNearestClicked()
-            {
+                      {
+          android.util.Log.e("Tornanti", "onNavigateFromNearestClicked called");
               if (mMapObject == null)
                 return;
               final long id = ((Track) mMapObject).getTrackId();
