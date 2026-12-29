@@ -62,7 +62,6 @@ jobs:
           assert n; f.write_text(s)
           print("Modifiche moto applicate")
           PY
-
      
       - name: Raggiungi la traccia
         run: |
@@ -226,6 +225,8 @@ jobs:
                   ls = ls.replace("</LinearLayout>", button + "</LinearLayout>")
               layout.write_text(ls)
           PY
+
+      - name: Giro ad anello
         run: |
           python3 - <<'PY'
           import pathlib
